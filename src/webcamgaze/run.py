@@ -113,13 +113,13 @@ class TrackerLoop(threading.Thread):
         self.latest: FrameRec | None = None
         self.error: str | None = None
         self.recording = threading.Event()
-        self._stop = threading.Event()
+        self._halt = threading.Event()
         self._lock = threading.Lock()
 
     def run(self) -> None:
         last_seq = -1
         try:
-            while not self._stop.is_set():
+            while not self._halt.is_set():
                 f = self.cam.latest_after(last_seq, timeout=0.5)
                 if f is None:
                     if self.cam.error:
@@ -155,7 +155,7 @@ class TrackerLoop(threading.Thread):
             self.error = f"{type(e).__name__}: {e}"
 
     def stop(self) -> None:
-        self._stop.set()
+        self._halt.set()  # not "_stop": threading.Thread uses that name itself on Python 3.11
         self.join(timeout=3)
 
 
