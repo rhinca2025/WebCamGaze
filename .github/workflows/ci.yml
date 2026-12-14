@@ -1,0 +1,34 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      WEBCAMGAZE_TEST_CACHE: ${{ github.workspace }}/.test-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: MediaPipe system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgles2
+      - uses: actions/cache@v4
+        with:
+          path: .test-cache
+          key: test-assets-64184e229b26
+      - run: python -m pip install -U pip
+      - run: python -m pip install -e ".[test]"
+      - run: python -m pytest -v

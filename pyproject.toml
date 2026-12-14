@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "webcamgaze"
+version = "0.0.1"
+description = "Webcam eye-gaze control for Windows (Phase 0: capture, benchmark, record and replay)"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+# MediaPipe (Apache-2.0) pulls in opencv-contrib-python (Apache-2.0).
+# Do not add opencv-python as well: both packages install the same cv2 module.
+dependencies = [
+    "mediapipe>=1.4,<2",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+wcg = "webcamgaze.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
