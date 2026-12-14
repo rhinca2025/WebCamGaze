@@ -7,7 +7,7 @@ name = "webcamgaze"
 version = "0.0.1"
 description = "Webcam eye-gaze control for Windows (Phase 0: capture, benchmark, record and replay)"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.11,<3.14"
 # MediaPipe (Apache-2.0) pulls in opencv-contrib-python (Apache-2.0).
 # Do not add opencv-python as well: both packages install the same cv2 module.
 dependencies = [

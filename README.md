@@ -20,7 +20,7 @@ See [docs/phase0.md](docs/phase0.md) for the full steps. In short, from a PowerS
 ```
 git clone https://github.com/rhinca2025/WebCamGaze.git
 cd WebCamGaze
-py -3.11 -m venv .venv
+python -m venv .venv
 .venv\Scripts\python -m pip install -U pip
 .venv\Scripts\python -m pip install -e .
 .venv\Scripts\python -m webcamgaze cameras

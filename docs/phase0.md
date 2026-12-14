@@ -7,7 +7,7 @@ Phase 0 answers two questions before any gaze or UI work starts.
 
 ## Before you start
 
-* **Python 3.11** (64-bit). If `py -3.11 --version` fails, install it from python.org or with `winget install -e --id Python.Python.3.11`.
+* **Python 3.11, 3.12 or 3.13** (64-bit). Check with `python --version`. If it shows another version, install one from python.org or with `winget install -e --id Python.Python.3.13`.
 * **Git**, or download the repository as a zip from GitHub.
 * **Camera free:** close Teams, Zoom, the Camera app and anything else that uses the webcam.
 * **Camera permission:** Settings > Privacy & security > Camera > "Let desktop apps access your camera" must be on.
@@ -23,7 +23,7 @@ Open PowerShell or Command Prompt in a folder where you keep code, then:
 git clone https://github.com/rhinca2025/WebCamGaze.git
 cd WebCamGaze
 git checkout phase-0
-py -3.11 -m venv .venv
+python -m venv .venv
 .venv\Scripts\python -m pip install -U pip
 .venv\Scripts\python -m pip install -e .
 ```
