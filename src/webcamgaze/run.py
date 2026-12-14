@@ -1,0 +1,362 @@
+"""Phase 1 live runs: show targets, track every frame, save what happened.
+
+A run folder holds:
+  meta.json        kind (calibration or validation), screen, camera, timing
+  targets.jsonl    per target: index, screen x and y, and when it appeared,
+                   when sampling started and when it ended (ms since run start)
+  frames.jsonl     per tracked frame: capture time, tracker time and, when a
+                   calibration was live, the gaze it produced and how long after
+                   capture that gaze was ready (gate W5)
+  landmarks.bin    raw tracker output per frame, as in a Phase 0 session
+
+No images are stored, only face landmarks, so a run is small (about 6 KB per
+frame) and holds no picture of the face. Fitting and scoring always work from
+the saved run, so `wcg refit` gives exactly what the live run reported.
+
+All times share one clock: time.perf_counter_ns() at run start is zero, and the
+camera thread stamps frames on the same clock.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from webcamgaze.camera import Camera
+from webcamgaze.features import gaze_features
+from webcamgaze.filters import OneEuro2D, OneEuroParams
+from webcamgaze.gazemodel import GazeModel
+from webcamgaze.screen import ScreenGeometry
+from webcamgaze.targets import ESC, SPACE, Aborted, Display, Target
+from webcamgaze.tracker import RAW_BYTES, RAW_FLOATS, FaceTracker
+
+FORMAT_VERSION = 1
+
+
+@dataclass
+class Timing:
+    settle_s: float = 1.0  # target shown, eyes travelling and settling: not used
+    sample_s: float = 1.0  # target held still: frames used for fitting and scoring
+    start_delay_s: float = 0.6  # blank pause after Space, before the first target
+
+    def to_dict(self) -> dict:
+        return {"settle_s": self.settle_s, "sample_s": self.sample_s, "start_delay_s": self.start_delay_s}
+
+
+class GazeEstimator:
+    """Model plus filter: one feature vector in, one screen point out.
+
+    Blinks are not passed to the filter; the last estimate is held instead, so a
+    blink neither drags the point down nor resets the smoothing.
+    """
+
+    def __init__(self, model: GazeModel, geom: ScreenGeometry, params: OneEuroParams | None = None) -> None:
+        self.model = model
+        self.geom = geom
+        self.filter = OneEuro2D(params)
+        self.last: tuple[float, float, float, float] | None = None  # x, y, h, v
+
+    def update(self, feats: np.ndarray, t_s: float) -> tuple[tuple[float, float, float, float] | None, bool]:
+        if self.model.is_blink(feats):
+            return self.last, True
+        h, v = self.model.predict_one(feats)
+        hf, vf = self.filter(h, v, t_s)
+        x, y = self.geom.to_px(hf, vf)
+        self.last = (x, y, hf, vf)
+        return self.last, False
+
+    def reset(self) -> None:
+        self.filter.reset()
+        self.last = None
+
+
+@dataclass
+class FrameRec:
+    idx: int
+    seq: int
+    t_ms: float  # capture time since run start
+    face: bool
+    track_ms: float
+    gaze: tuple[float, float] | None = None
+    gaze_ms: float | None = None  # capture to gaze sample ready
+    blink: bool = False
+    brightness: float = 0.0  # mean grey level of the frame, for the screen-flash latency check
+
+    def to_dict(self) -> dict:
+        d = {"idx": self.idx, "seq": self.seq, "t_ms": round(self.t_ms, 3), "face": self.face, "track_ms": round(self.track_ms, 3),
+             "brightness": round(self.brightness, 2)}  # fmt: skip
+        if self.gaze is not None:
+            d["x"], d["y"] = round(self.gaze[0], 2), round(self.gaze[1], 2)
+        if self.gaze_ms is not None:
+            d["gaze_ms"] = round(self.gaze_ms, 3)
+        if self.blink:
+            d["blink"] = True
+        return d
+
+
+class TrackerLoop(threading.Thread):
+    """Tracks the newest camera frame continuously and keeps every result."""
+
+    def __init__(self, cam: Camera, tracker: FaceTracker, t0_ns: int, estimator: GazeEstimator | None = None) -> None:
+        super().__init__(name="tracker", daemon=True)
+        self.cam, self.tracker, self.t0_ns, self.estimator = cam, tracker, t0_ns, estimator
+        self.frames: list[FrameRec] = []
+        self.raw = bytearray()
+        self.size: tuple[int, int] | None = None
+        self.latest: FrameRec | None = None
+        self.error: str | None = None
+        self.recording = threading.Event()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+
+    def run(self) -> None:
+        last_seq = -1
+        try:
+            while not self._stop.is_set():
+                f = self.cam.latest_after(last_seq, timeout=0.5)
+                if f is None:
+                    if self.cam.error:
+                        self.error = self.cam.error
+                        return
+                    continue
+                last_seq = f.seq
+                t_ms = (f.t_ns - self.t0_ns) / 1e6
+                # MediaPipe wants strictly increasing ms for the tracker's whole life,
+                # across runs too, so use the absolute clock rather than run time.
+                mp_t = max(f.t_ns // 1_000_000, getattr(self.tracker, "_last_t", -1) + 1)
+                a = time.perf_counter_ns()
+                res = self.tracker.process(f.image, mp_t)
+                b = time.perf_counter_ns()
+                h, w = f.image.shape[:2]
+                small = cv2.resize(f.image, (64, 36), interpolation=cv2.INTER_AREA)
+                rec = FrameRec(-1, f.seq, t_ms, res.landmarks is not None, (b - a) / 1e6, brightness=float(small.mean()))
+                if res.landmarks is not None and self.estimator is not None:
+                    feats = gaze_features(res.landmarks, res.matrix, w, h)
+                    out, blink = self.estimator.update(feats, t_ms / 1000.0)
+                    rec.gaze_ms = (time.perf_counter_ns() - f.t_ns) / 1e6
+                    rec.blink = blink
+                    if out is not None:
+                        rec.gaze = (out[0], out[1])
+                with self._lock:
+                    self.latest = rec
+                    if self.recording.is_set():
+                        rec.idx = len(self.frames)
+                        self.frames.append(rec)
+                        self.raw += res.raw_record()
+                        self.size = (w, h)
+        except Exception as e:  # surface tracker failures to the UI thread
+            self.error = f"{type(e).__name__}: {e}"
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.join(timeout=3)
+
+
+@dataclass
+class RunData:
+    kind: str
+    meta: dict
+    targets: list[dict]
+    frames: list[dict]
+    landmarks: np.ndarray  # (n, RAW_FLOATS) float32
+    folder: Path | None = None
+    extra: dict = field(default_factory=dict)
+
+    def features(self) -> tuple[np.ndarray, np.ndarray]:
+        """(n, len(GAZE_FEATURES)) features and a face mask, recomputed from landmarks."""
+        from webcamgaze.features import GAZE_FEATURES, NUM_LANDMARKS
+
+        w, h = self.meta["frame_size"]
+        n = len(self.landmarks)
+        out = np.zeros((n, len(GAZE_FEATURES)))
+        face = self.landmarks[:, 0] > 0.5 if n else np.zeros(0, bool)
+        for i in np.flatnonzero(face):
+            rec = self.landmarks[i]
+            lm = rec[1 : 1 + NUM_LANDMARKS * 3].reshape(NUM_LANDMARKS, 3)
+            mat = rec[1 + NUM_LANDMARKS * 3 :].reshape(4, 4)
+            out[i] = gaze_features(lm, mat if np.any(mat) else None, w, h)
+        return out, face
+
+    def save(self, folder: Path) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "meta.json").write_text(json.dumps(self.meta, indent=2), encoding="utf-8")
+        with open(folder / "targets.jsonl", "w", encoding="utf-8", newline="\n") as f:
+            for t in self.targets:
+                f.write(json.dumps(t) + "\n")
+        with open(folder / "frames.jsonl", "w", encoding="utf-8", newline="\n") as f:
+            for r in self.frames:
+                f.write(json.dumps(r) + "\n")
+        (folder / "landmarks.bin").write_bytes(np.ascontiguousarray(self.landmarks, dtype=np.float32).tobytes())
+        self.folder = folder
+        return folder
+
+    @staticmethod
+    def load(folder: Path) -> "RunData":
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        targets = [json.loads(l) for l in (folder / "targets.jsonl").read_text(encoding="utf-8").splitlines() if l]
+        frames = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines() if l]
+        raw = np.frombuffer((folder / "landmarks.bin").read_bytes(), dtype=np.float32).reshape(-1, RAW_FLOATS)
+        if len(raw) != len(frames):
+            raise ValueError(f"{folder}: {len(frames)} frames listed but {len(raw)} landmark records")
+        return RunData(meta["kind"], meta, targets, frames, raw.copy(), folder)
+
+
+def new_run_folder(root: Path, kind: str) -> Path:
+    d = root / f"{datetime.now():%Y%m%d-%H%M%S}-{kind}"
+    k = 1
+    while d.exists():
+        k += 1
+        d = root / f"{datetime.now():%Y%m%d-%H%M%S}-{kind}-{k}"
+    return d
+
+
+def _now_ms(t0_ns: int) -> float:
+    return (time.perf_counter_ns() - t0_ns) / 1e6
+
+
+def _check(loop: TrackerLoop) -> None:
+    if loop.error:
+        raise RuntimeError(f"tracking stopped: {loop.error}")
+
+
+def wait_for_start(display: Display, loop: TrackerLoop, title: list[str], timeout_s: float | None = None) -> None:
+    """Instruction screen with a live face indicator; Space starts, Esc aborts."""
+    started = time.monotonic()
+    while True:
+        _check(loop)
+        rec = loop.latest
+        face = rec is not None and rec.face
+        status = "Face found. Press SPACE to start, Esc to stop." if face else "Looking for your face ... (Esc to stop)"
+        display.message(title + ["", status])
+        key = display.poll(60)
+        if key == ESC:
+            raise Aborted()
+        if key == SPACE and face:
+            return
+        if timeout_s is not None and time.monotonic() - started > timeout_s:
+            raise RuntimeError("no face found in the camera image")
+
+
+def show_targets(
+    display: Display,
+    loop: TrackerLoop,
+    targets: list[Target],
+    timing: Timing,
+    t0_ns: int,
+) -> list[dict]:
+    """Show each target in turn and return when each appeared, sampled and ended."""
+    out = []
+    loop.recording.set()
+    display.fill(40)
+    end = time.perf_counter() + timing.start_delay_s
+    while time.perf_counter() < end:
+        if display.poll(15) == ESC:
+            raise Aborted()
+    for t in targets:
+        _check(loop)
+        t_on = _now_ms(t0_ns)
+        t_sample = None
+        total = timing.settle_s + timing.sample_s
+        while True:
+            el = (_now_ms(t0_ns) - t_on) / 1000.0
+            if el >= total:
+                break
+            sampling = el >= timing.settle_s
+            if sampling and t_sample is None:
+                t_sample = _now_ms(t0_ns)
+            display.target(t.x, t.y, min(1.0, el / timing.settle_s), sampling)
+            if display.poll(10) == ESC:
+                raise Aborted()
+        t_off = _now_ms(t0_ns)
+        out.append({"i": t.i, "x": t.x, "y": t.y, "t_on_ms": round(t_on, 3),
+                    "t_sample_ms": round(t_sample if t_sample is not None else t_on + timing.settle_s * 1000, 3),
+                    "t_off_ms": round(t_off, 3)})  # fmt: skip
+    return out
+
+
+def flash_test(display: Display, loop: TrackerLoop, t0_ns: int, toggles: int = 8, period_s: float = 0.6) -> list[dict]:
+    """Switch the screen between dark and light grey a few times (under 1 Hz).
+
+    The webcam sees the face brighten; the delay from the switch to the first
+    camera frame that shows it is display latency plus camera latency, which the
+    capture-to-gaze timing cannot see. It is an upper bound on the camera's part.
+    """
+    loop.recording.set()
+    events = []
+    levels = (25, 200)
+    display.fill(levels[0])
+    end = time.perf_counter() + 1.5
+    while time.perf_counter() < end:
+        display.poll(15)
+    for k in range(toggles):
+        level = levels[(k + 1) % 2]
+        display.fill(level)
+        display.poll(1)
+        events.append({"t_ms": round(_now_ms(t0_ns), 3), "level": level})
+        end = time.perf_counter() + period_s
+        while time.perf_counter() < end:
+            if display.poll(10) == ESC:
+                raise Aborted()
+    display.fill(40)
+    return events
+
+
+def make_run(kind: str, loop: TrackerLoop, targets: list[dict], meta: dict, flash: list[dict] | None = None) -> RunData:
+    with loop._lock:
+        frames = [r.to_dict() for r in loop.frames]
+        raw = np.frombuffer(bytes(loop.raw), dtype=np.float32).reshape(-1, RAW_FLOATS).copy()
+        size = loop.size
+    meta = dict(meta, kind=kind, format=FORMAT_VERSION, frames=len(frames), frame_size=list(size or (0, 0)))
+    if flash is not None:
+        meta["flash"] = flash
+    assert raw.shape[0] == len(frames) and RAW_BYTES == RAW_FLOATS * 4
+    return RunData(kind, meta, targets, frames, raw)
+
+
+class LiveSession:
+    """Camera, tracker thread and window for one or more runs."""
+
+    def __init__(self, cam: Camera, display: Display, estimator: GazeEstimator | None = None, tracker: FaceTracker | None = None) -> None:
+        self.cam = cam
+        self.display = display
+        self.estimator = estimator
+        self.tracker = tracker
+        self.loop: TrackerLoop | None = None
+        self.t0_ns = 0
+        self.camera_info: dict = {}
+
+    def __enter__(self) -> "LiveSession":
+        self.camera_info = self.cam.start()
+        self.tracker = self.tracker or FaceTracker()
+        self.t0_ns = time.perf_counter_ns()
+        self.loop = TrackerLoop(self.cam, self.tracker, self.t0_ns, self.estimator)
+        self.loop.start()
+        self.display.open()
+        return self
+
+    def new_loop(self, estimator: GazeEstimator | None) -> TrackerLoop:
+        """Fresh recording (and optionally a different estimator) on the same camera."""
+        assert self.loop is not None
+        self.loop.stop()
+        self.estimator = estimator
+        self.t0_ns = time.perf_counter_ns()
+        self.loop = TrackerLoop(self.cam, self.tracker, self.t0_ns, estimator)
+        self.loop.start()
+        return self.loop
+
+    def __exit__(self, *exc) -> None:
+        try:
+            if self.loop:
+                self.loop.stop()
+        finally:
+            self.display.close()
+            if self.tracker:
+                self.tracker.close()
+            self.cam.stop()

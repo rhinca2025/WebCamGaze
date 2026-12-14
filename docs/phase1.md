@@ -1,0 +1,72 @@
+# Phase 1: calibration and the go-or-stop accuracy check
+
+Phase 1 decides whether a calibrated webcam is good enough to drive the PC. If W3 fails, the plan stops here and the next step is a commercial gaze source or an IR tracker behind the same interface, not more UI work.
+
+| Gate | Passes when |
+|---|---|
+| **W3** accuracy | Median error on 21 held-out dots is 3.0° or less in the centre third of the screen (about 115 px at 60 cm) and 4.5° or less in the outer thirds |
+| **W4** precision | Jitter while looking at a dot, after filtering, is 1.0° RMS or less (median over dots) |
+| **W5** latency | Frame capture to gaze sample is 80 ms or less at p95 |
+| **W6** drift | The median error grows by 1.0° or less after 15 minutes of normal use without recalibrating |
+
+## How it works
+
+1. **Calibration (about 1 minute).** 28 dots on a 7 by 4 grid: columns at 3, 19, 35, 50, 65, 81 and 97 % of the width, rows at 5, 35, 65 and 95 % of the height. Each dot shows a shrinking ring for 1 s while your eyes get there, then holds still for 1 s of sampling.
+2. **Fit.** Every tracked frame is turned into 14 features: iris position in each eye, iris height between the eyelids, eye openness, head yaw, pitch and roll, and head position. Six small ridge-regression models map them to gaze angles, and the one with the lowest leave-one-dot-out error is kept. Blinks and glances away are dropped first.
+3. **Accuracy check (about 1 minute).** 21 different dots on a 7 by 3 grid, with the calibration running live and smoothed by a One Euro filter. This gives W3, W4 and W5. A 6-second screen switch between dark and light grey (under once a second) then times how long the camera takes to see a change, which W5's timing cannot include.
+4. **Drift (`phase1` only).** You use the PC normally for 15 minutes, then a second check on the same 21 dots gives W6.
+
+Errors are measured in degrees of visual angle, from your eyes at 60 cm in front of the screen centre. The screen size defaults to the MAG401QR (3440x1440, 93.7 x 39.2 cm).
+
+## Before you start
+
+* Phase 0 set-up still applies: same folder, same `.venv`, camera free, normal room light.
+* **The MAG401QR is the main display.** The dots go on the primary screen.
+* **Sit as you will use it**, about 60 cm (23 to 24 inches) from the screen, and keep that seat through the drift wait.
+* **Webcam centred on the top bezel**, as in Phase 0.
+* Glasses: wear them or not as you normally would, and keep the same for both checks.
+* **Time:** about 20 minutes, of which 3 need you looking at dots.
+
+## Steps
+
+In PowerShell, in your WebCamGaze folder:
+
+```
+git fetch
+git checkout phase-1
+.venv\Scripts\python -m pip install -e .
+.venv\Scripts\python -m webcamgaze phase1 --camera 0
+```
+
+(`git checkout phase-1` is only needed until the pull request is merged.)
+
+* Press **Space** when the window says "Face found". **Esc** stops at any time.
+* Look at the **centre** of each dot until it moves. For dots near the edges, turn your head the way you naturally would.
+* After the first check, the console counts down 15 minutes. Use the PC normally from your usual seat. Then a beep, the window opens again, and you press Space for the second check.
+
+**Send back** the block printed between the `Phase 1 summary` lines. It holds numbers only.
+
+If you only have a few minutes, `--drift-minutes 0` skips W6.
+
+## Other commands
+
+```
+.venv\Scripts\python -m webcamgaze calibrate --camera 0      # calibration plus one check (W3, W4, W5)
+.venv\Scripts\python -m webcamgaze validate --camera 0       # one check with the saved calibration
+.venv\Scripts\python -m webcamgaze try --camera 0            # full-screen live gaze dot; Esc to stop
+.venv\Scripts\python -m webcamgaze refit <calibration folder> <validation folder>   # rescore saved runs
+```
+
+Useful options: `--distance-cm 70` if you sit further back, `--screen-px 3440x1440 --screen-cm 93.7x39.2` to state the screen, `--width 1920 --height 1080` for another camera mode, `--no-flash` to skip the screen switch, `--settle 1.5` if the dots move on before your eyes are there.
+
+## What is saved
+
+Under `%LOCALAPPDATA%\WebCamGaze`:
+
+* `calibration.json` is the active calibration, with the screen and camera mode it was made for.
+* `calibrations\<time>-calibration` and `<time>-validation` hold each run: dot positions and times, per-frame timing, and face landmarks (about 6 KB per frame, a few MB per run). **No images are stored.** These let `refit` try other models or filter settings on your real data without you sitting through it again.
+* `results\phase1-<time>.json` is the full result.
+
+## When the new camera arrives
+
+Run `wcg cameras` to find its index and which modes reach 30 fps, then run `phase1` again with that camera, for example `--camera 1 --width 1920 --height 1080`. A calibration is tied to the camera mode, so `validate` and `try` refuse a mismatched one.

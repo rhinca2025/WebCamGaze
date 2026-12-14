@@ -1,0 +1,113 @@
+import math
+
+import numpy as np
+
+from synth_gaze import synth_run
+from webcamgaze.evaluate import drift, evaluate_run, fit_from_run
+from webcamgaze.filters import OneEuro2D, OneEuroParams
+from webcamgaze.gazemodel import GazeModel, angular_errors
+from webcamgaze.screen import ScreenGeometry, angle_between_deg, build_geometry
+from webcamgaze.targets import CALIB_COLS, calibration_targets, validation_targets
+
+GEOM = ScreenGeometry()
+
+
+def test_geometry_matches_plan():
+    assert abs(GEOM.width_cm - 93.7) < 0.1 and abs(GEOM.height_cm - 39.2) < 0.1
+    assert 38 <= GEOM.px_per_deg_centre() <= 39  # plan: about 38 px per degree at 60 cm
+    for x, y in ((0, 0), (1720, 720), (3440, 1440), (100, 1300)):
+        h, v = GEOM.to_deg(x, y)
+        x2, y2 = GEOM.to_px(h, v)
+        assert abs(x2 - x) < 1e-6 and abs(y2 - y) < 1e-6
+    h, _ = GEOM.to_deg(0, 720)
+    assert 37 < -h < 39  # edges about 38 degrees off-axis
+    assert GEOM.region(1720) == "centre" and GEOM.region(100) == "outer" and GEOM.region(3300) == "outer"
+    # 3 deg at the centre is about 115 px
+    assert abs(GEOM.angle_between_px((1720, 720), (1720 + 115, 720)) - 3.0) < 0.05
+    assert abs(angle_between_deg(0, 0, 3, 4) - 5.0) < 0.05
+
+
+def test_build_geometry_defaults_off_windows():
+    g = build_geometry((2560, 1440), None, 70)
+    assert g.width_px == 2560 and abs(g.width_cm - 2560 * 0.02724) < 1e-9 and g.distance_cm == 70
+
+
+def test_grids_follow_plan():
+    cal = calibration_targets(GEOM)
+    val = validation_targets(GEOM)
+    assert len(cal) == 28 and len(val) == 21
+    xs = sorted({round(t.x) for t in cal})
+    assert xs == [round(c * 3440) for c in CALIB_COLS]
+    assert not ({(round(t.x), round(t.y)) for t in cal} & {(round(t.x), round(t.y)) for t in val})
+    assert [t.i for t in cal] == list(range(28))
+    assert calibration_targets(GEOM) == cal  # repeatable order
+    regions = [GEOM.region(t.x) for t in val]
+    assert regions.count("centre") == 9 and regions.count("outer") == 12
+
+
+def test_one_euro_smooths_fixation_and_follows_saccade():
+    f = OneEuro2D(OneEuroParams())
+    rng = np.random.default_rng(1)
+    out = [f(rng.normal(0, 1.0), rng.normal(0, 1.0), k / 30) for k in range(300)]
+    assert np.std(np.array(out[60:])) < 0.5  # 1 deg jitter well damped
+    f.reset()
+    for k in range(30):
+        f(0.0, 0.0, k / 30)
+    t = 30
+    for k in range(5):  # 20 degree jump; within 5 frames (170 ms) most of it is through
+        h, _ = f(20.0, 0.0, (t + k) / 30)
+    assert h > 15
+
+
+def test_angular_errors_vectorised():
+    e = angular_errors(np.array([[0.0, 0.0], [10.0, 0.0]]), np.array([[3.0, 4.0], [10.0, 0.0]]))
+    assert abs(e[0] - 5.0) < 0.05 and e[1] < 1e-9
+
+
+def test_fit_and_score_synthetic_eyes():
+    cal = synth_run("calibration", calibration_targets(GEOM), GEOM, noise_px=0.2, seed=1)
+    val = synth_run("validation", validation_targets(GEOM), GEOM, noise_px=0.2, seed=2)
+    model, rep = fit_from_run(cal, GEOM)
+    assert rep["targets"] if "targets" in rep else True
+    assert model.info["targets"] == 28
+    assert model.info["cv_median_deg"] < 1.5
+    r = evaluate_run(val, model, GEOM)
+    assert r["w3"]["pass"], r["w3"]
+    assert r["w3"]["centre"]["median_deg"] < 1.5
+    assert r["w4"]["pass"] and r["w4"]["median_rms_deg"] < 1.0
+    assert r["w5"]["pass"] and r["w5"]["capture_to_gaze_ms"]["p95"] == 30.0
+    assert len(r["points"]) == 21 and all(p["frames"] > 20 for p in r["points"])
+    # Model survives a JSON round trip unchanged.
+    m2 = GazeModel.from_dict(model.to_dict())
+    feats, face = val.features()
+    assert np.allclose(m2.predict(feats[face]), model.predict(feats[face]))
+
+
+def test_noise_and_bias_fail_the_gates():
+    cal = synth_run("calibration", calibration_targets(GEOM), GEOM, noise_px=0.2, seed=3)
+    model, _ = fit_from_run(cal, GEOM)
+    shifted = synth_run("validation", validation_targets(GEOM), GEOM, noise_px=0.2, seed=4, bias_deg=(5.0, 0.0), gaze_ms=95.0)
+    r = evaluate_run(shifted, model, GEOM)
+    assert not r["w3"]["pass"] and r["w3"]["centre"]["median_deg"] > 3.0
+    assert r["w3"]["centre"]["bias_h_deg"] > 3.0  # sign: estimate to the right of the dot
+    assert not r["w5"]["pass"]
+    noisy = synth_run("validation", validation_targets(GEOM), GEOM, noise_px=4.0, seed=5)
+    rn = evaluate_run(noisy, model, GEOM)
+    assert rn["w4"]["median_rms_deg"] > r["w4"]["median_rms_deg"]
+
+
+def test_blinks_are_skipped():
+    cal = synth_run("calibration", calibration_targets(GEOM), GEOM, noise_px=0.2, seed=6, blink_every=10)
+    model, rep = fit_from_run(cal, GEOM)
+    assert rep["frames_used"] < rep["frames_with_face"]  # blink frames dropped from the fit
+    val = synth_run("validation", validation_targets(GEOM), GEOM, noise_px=0.2, seed=7, blink_every=10)
+    r = evaluate_run(val, model, GEOM)
+    assert r["w3"]["pass"]
+
+
+def test_drift_gate():
+    before = {"w3": {"all_median_deg": 2.0, "centre": {"median_deg": 1.8}, "outer": {"median_deg": 2.4}}}
+    after = {"w3": {"all_median_deg": 3.2, "centre": {"median_deg": 3.0}, "outer": {"median_deg": 3.5}}}
+    d = drift(before, after, 15)
+    assert not d["pass"] and math.isclose(d["growth_deg"], 1.2)
+    assert drift(before, before, 15)["pass"]

@@ -85,3 +85,65 @@ def rotation_from_euler_deg(yaw: float, pitch: float, roll: float) -> np.ndarray
     m = np.eye(4)
     m[:3, :3] = ry @ rx @ rz
     return m
+
+
+# Upper and lower eyelid midpoints per eye, used for the vertical cue.
+LID_R = (159, 145)
+LID_L = (386, 374)
+
+# Calibration inputs, in this order. Eye features are unitless (eye widths or
+# ratios), head angles are degrees and head position is the translation of
+# MediaPipe's face transform (centimetres in its canonical face space).
+GAZE_FEATURES = (
+    "u_r", "v_r", "lid_r", "ear_r",
+    "u_l", "v_l", "lid_l", "ear_l",
+    "yaw", "pitch", "roll",
+    "tx", "ty", "tz",
+)  # fmt: skip
+
+
+def lid_position(px: np.ndarray, eye: tuple[int, ...], lids: tuple[int, int], iris: int) -> float:
+    """Iris height between the eyelids: 0 at the upper lid midpoint, 1 at the lower.
+
+    Measured along the eye's own vertical axis (perpendicular to the corner line),
+    so head roll does not leak into it. When the eye looks down, the upper lid
+    follows the iris and the lids close, so this complements the iris v offset,
+    which alone is the weakest webcam cue.
+    """
+    outer, inner = px[eye[0]], px[eye[1]]
+    axis = outer - inner
+    n = np.array([-axis[1], axis[0]], dtype=np.float64)
+    norm = float(np.linalg.norm(n))
+    if norm <= 0.0:
+        return 0.5
+    n /= norm
+    if n[1] < 0:
+        n = -n  # point "down" in the image
+    top = float(px[lids[0]] @ n)
+    bottom = float(px[lids[1]] @ n)
+    span = bottom - top
+    if abs(span) < 1e-6:
+        return 0.5
+    return (float(px[iris] @ n) - top) / span
+
+
+def gaze_features(landmarks: np.ndarray, matrix: np.ndarray | None, width: int, height: int) -> np.ndarray:
+    """One float64 vector per frame, ordered as GAZE_FEATURES."""
+    px = to_pixels(landmarks, width, height)
+    ur, vr = iris_in_eye(px, EYE_R, IRIS_R)
+    ul, vl = iris_in_eye(px, EYE_L, IRIS_L)
+    if matrix is not None:
+        m = np.asarray(matrix, dtype=np.float64)
+        yaw, pitch, roll = head_pose_deg(m)
+        tx, ty, tz = (float(v) for v in m[:3, 3])
+    else:
+        yaw = pitch = roll = tx = ty = tz = 0.0
+    return np.array(
+        [
+            ur, vr, lid_position(px, EYE_R, LID_R, IRIS_R), eye_aspect_ratio(px, EYE_R),
+            ul, vl, lid_position(px, EYE_L, LID_L, IRIS_L), eye_aspect_ratio(px, EYE_L),
+            yaw, pitch, roll,
+            tx, ty, tz,
+        ],
+        dtype=np.float64,
+    )  # fmt: skip

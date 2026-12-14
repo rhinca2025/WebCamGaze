@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webcamgaze"
-version = "0.0.1"
-description = "Webcam eye-gaze control for Windows (Phase 0: capture, benchmark, record and replay)"
+version = "0.1.0"
+description = "Webcam eye-gaze control for Windows (Phase 1: calibration and accuracy gates)"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 # MediaPipe (Apache-2.0) pulls in opencv-contrib-python (Apache-2.0).

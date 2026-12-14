@@ -6,8 +6,8 @@ The project follows a phased plan. Each phase ends when its gates pass.
 
 | Phase | Gates | Status |
 |---|---|---|
-| 0. Capture, benchmark, record and replay | W1: Face Landmarker at 30 fps or more on CPU. W2: a 10-minute session replays identically. | Code in this repo, waiting on a Windows run |
-| 1. Per-user calibration | W3 accuracy, W4 jitter, W5 latency, W6 drift | Not started |
+| 0. Capture, benchmark, record and replay | W1: Face Landmarker at 30 fps or more on CPU. W2: a 10-minute session replays identically. | Passed on the target PC (14 Dec 2026) |
+| 1. Per-user calibration | W3 accuracy, W4 jitter, W5 latency, W6 drift | Code in this repo, waiting on a Windows run |
 | 2. Control layer (modes, dwell, zoom-click) | W7 to W10 | Not started |
 | 3. Head pose and glasses, appearance model | W11, W12 | Not started |
 | 4. Windows integration | G1 to G13 | Not started |
@@ -29,11 +29,27 @@ python -m venv .venv
 
 `phase0` takes about 20 minutes and ends with a short summary to send back.
 
+## Phase 1 on Windows
+
+See [docs/phase1.md](docs/phase1.md). In short, from the same folder:
+
+```
+.venv\Scripts\python -m pip install -e .
+.venv\Scripts\python -m webcamgaze phase1 --camera 0
+```
+
+It shows 28 calibration dots, then 21 check dots, waits 15 minutes while you use the PC, checks again, and prints a summary to send back.
+
 ## How it works
 
 * `camera.py` reads the webcam on its own thread, so tracking never waits on the camera.
 * `tracker.py` runs MediaPipe Face Landmarker (478 points with iris, plus a head-pose matrix) in VIDEO mode on CPU.
-* `features.py` and `packet.py` turn each frame into a gaze packet: head yaw, pitch and roll, eye aspect ratio per eye, and iris position in pixels and within each eye. Screen `x` and `y` stay empty until Phase 1 adds calibration.
+* `features.py` and `packet.py` turn each frame into a gaze packet: head yaw, pitch and roll, eye aspect ratio per eye, and iris position in pixels and within each eye.
+* `screen.py` converts between screen pixels and degrees of visual angle for the monitor and seating distance.
+* `targets.py` holds the calibration and check grids and the full-screen OpenCV window that shows them.
+* `run.py` tracks on its own thread while the window shows dots, and saves each run (dot times, frame timing, landmarks; no images).
+* `gazemodel.py` fits the per-user calibration: ridge regression from eye and head features to gaze angles, chosen by leave-one-dot-out error. NumPy only.
+* `filters.py` is a One Euro filter on gaze angles. `evaluate.py` scores runs against gates W3 to W6, and `phase1.py` ties the flows together.
 * `session.py` records every tracked frame with its timestamp and packet, then replays the session through the same tracker and checks that every frame, landmark and packet matches the live run bit for bit.
 * `sources.py` is the seam the later control layer will poll: `receive()` returns the newest packet without blocking, live or from a replay.
 

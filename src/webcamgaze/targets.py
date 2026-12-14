@@ -1,0 +1,182 @@
+"""Target grids and the full-screen window that shows them.
+
+The window is plain OpenCV (Apache-2.0), so Phase 1 adds no GUI dependency.
+Drawing runs on the main thread; tracking runs on its own thread (see run.py),
+so redrawing a 3440x1440 canvas never delays a camera frame.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Protocol
+
+import numpy as np
+
+from webcamgaze.screen import ScreenGeometry
+
+# Plan: 7 by 4 calibration grid at these fractions, so the fit never extrapolates
+# to an edge, and a separate 7 by 3 grid for validation.
+CALIB_COLS = (0.03, 0.19, 0.35, 0.50, 0.65, 0.81, 0.97)
+CALIB_ROWS = (0.05, 0.35, 0.65, 0.95)
+VALID_COLS = (0.10, 0.24, 0.37, 0.50, 0.63, 0.76, 0.90)
+VALID_ROWS = (0.20, 0.50, 0.80)
+
+
+@dataclass(frozen=True)
+class Target:
+    i: int
+    x: float
+    y: float
+
+
+def grid(geom: ScreenGeometry, cols, rows, seed: int | None = 7) -> list[Target]:
+    """Grid targets in a shuffled but repeatable order (fixed seed).
+
+    A shuffle avoids an order the eyes can anticipate; the fixed seed keeps runs
+    comparable with each other.
+    """
+    pts = [(c * geom.width_px, r * geom.height_px) for r in rows for c in cols]
+    order = list(range(len(pts)))
+    if seed is not None:
+        np.random.default_rng(seed).shuffle(order)
+    return [Target(k, *pts[j]) for k, j in enumerate(order)]
+
+
+def calibration_targets(geom: ScreenGeometry) -> list[Target]:
+    return grid(geom, CALIB_COLS, CALIB_ROWS)
+
+
+def validation_targets(geom: ScreenGeometry) -> list[Target]:
+    return grid(geom, VALID_COLS, VALID_ROWS, seed=11)
+
+
+class Aborted(Exception):
+    """The user pressed Esc."""
+
+
+class Display(Protocol):
+    def open(self) -> None: ...
+    def message(self, lines: list[str], level: int = 40) -> None: ...
+    def target(self, x: float, y: float, progress: float, sampling: bool) -> None: ...
+    def dot(self, points: list[tuple[float, float, tuple[int, int, int], int]], lines: list[str]) -> None: ...
+    def fill(self, level: int) -> None: ...
+    def poll(self, wait_ms: int = 1) -> int: ...
+    def close(self) -> None: ...
+
+
+ESC = 27
+SPACE = 32
+
+
+class OpenCvDisplay:
+    """Borderless full-screen window on the primary monitor, in physical pixels."""
+
+    NAME = "WebCamGaze"
+
+    def __init__(self, geom: ScreenGeometry) -> None:
+        self.w, self.h = geom.width_px, geom.height_px
+        self.canvas = np.zeros((self.h, self.w, 3), np.uint8)
+        self._cv2 = None
+        self.rect: list[int] | None = None  # where the window really landed, for the run record
+
+    def open(self) -> None:
+        import cv2
+
+        from webcamgaze.screen import enable_dpi_awareness
+
+        enable_dpi_awareness()
+        self._cv2 = cv2
+        cv2.namedWindow(self.NAME, cv2.WINDOW_NORMAL)
+        cv2.moveWindow(self.NAME, 0, 0)
+        cv2.setWindowProperty(self.NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+        self.fill(40)
+        self.poll(50)
+        try:
+            x, y, w, h = cv2.getWindowImageRect(self.NAME)
+            self.rect = [int(x), int(y), int(w), int(h)]
+        except cv2.error:
+            self.rect = None
+
+    def _show(self) -> None:
+        self._cv2.imshow(self.NAME, self.canvas)
+
+    def _text(self, lines: list[str], y0: int | None = None, colour=(230, 230, 230)) -> None:
+        cv2 = self._cv2
+        scale = max(0.8, self.h / 900)
+        thick = max(1, int(scale * 2))
+        step = int(48 * scale)
+        y = y0 if y0 is not None else self.h // 2 - step * len(lines) // 2
+        for line in lines:
+            (tw, _), _ = cv2.getTextSize(line, cv2.FONT_HERSHEY_SIMPLEX, scale, thick)
+            cv2.putText(self.canvas, line, ((self.w - tw) // 2, y), cv2.FONT_HERSHEY_SIMPLEX, scale, colour, thick, cv2.LINE_AA)
+            y += step
+
+    def message(self, lines: list[str], level: int = 40) -> None:
+        self.canvas[:] = level
+        self._text(lines)
+        self._show()
+
+    def fill(self, level: int) -> None:
+        self.canvas[:] = level
+        self._show()
+
+    def target(self, x: float, y: float, progress: float, sampling: bool) -> None:
+        cv2 = self._cv2
+        self.canvas[:] = 40
+        c = (int(round(x)), int(round(y)))
+        if not sampling:
+            r = int(14 + 70 * (1.0 - progress))
+            cv2.circle(self.canvas, c, r, (230, 230, 230), 4, cv2.LINE_AA)
+        cv2.circle(self.canvas, c, 14, (60, 60, 235), -1, cv2.LINE_AA)
+        cv2.circle(self.canvas, c, 3, (255, 255, 255), -1, cv2.LINE_AA)
+        self._show()
+
+    def dot(self, points, lines) -> None:
+        cv2 = self._cv2
+        self.canvas[:] = 40
+        for gx in range(1, 6):
+            cv2.line(self.canvas, (gx * self.w // 6, 0), (gx * self.w // 6, self.h), (60, 60, 60), 1)
+        for gy in range(1, 4):
+            cv2.line(self.canvas, (0, gy * self.h // 4), (self.w, gy * self.h // 4), (60, 60, 60), 1)
+        for x, y, colour, r in points:
+            cv2.circle(self.canvas, (int(x), int(y)), r, colour, -1 if r < 20 else 3, cv2.LINE_AA)
+        self._text(lines, y0=int(60 * max(0.8, self.h / 900)))
+        self._show()
+
+    def poll(self, wait_ms: int = 1) -> int:
+        return self._cv2.waitKey(max(1, wait_ms)) & 0xFF
+
+    def close(self) -> None:
+        if self._cv2 is not None:
+            self._cv2.destroyWindow(self.NAME)
+            self._cv2.waitKey(1)
+
+
+class NullDisplay:
+    """Headless stand-in for tests: presses Space at every prompt, never Esc."""
+
+    def __init__(self, *_a, **_k) -> None:
+        self.calls: list[str] = []
+
+    def open(self) -> None:
+        self.calls.append("open")
+
+    def message(self, lines, level=40) -> None:
+        self.calls.append("message")
+
+    def target(self, x, y, progress, sampling) -> None:
+        pass
+
+    def dot(self, points, lines) -> None:
+        pass
+
+    def fill(self, level) -> None:
+        self.calls.append(f"fill{level}")
+
+    def poll(self, wait_ms: int = 1) -> int:
+        time.sleep(wait_ms / 1000.0)
+        return SPACE
+
+    def close(self) -> None:
+        self.calls.append("close")

@@ -1,0 +1,231 @@
+"""Fit a calibration from a saved run and score a validation run (gates W3 to W6).
+
+  W3  accuracy: median angular error of the filtered gaze on held-out targets,
+      3.0 deg or less in the central third of the screen, 4.5 deg or less in
+      the outer thirds
+  W4  precision: post-filter RMS jitter around each target's own mean, median
+      over targets, 1.0 deg or less
+  W5  latency: frame capture to gaze sample, 80 ms or less at p95
+  W6  drift: median error grows 1.0 deg or less between a validation right
+      after calibration and one 15 minutes later
+
+Errors are measured per frame, only while the target was held still (the
+sampling window), and never on blink frames.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from webcamgaze.filters import OneEuro2D, OneEuroParams
+from webcamgaze.gazemodel import GazeModel, angular_errors, clean_samples, fit_model
+from webcamgaze.run import RunData
+from webcamgaze.screen import ScreenGeometry
+
+W3_CENTRE_DEG = 3.0
+W3_OUTER_DEG = 4.5
+W4_JITTER_DEG = 1.0
+W5_P95_MS = 80.0
+W6_DRIFT_DEG = 1.0
+
+
+def _r(v: float, n: int = 2) -> float | None:
+    return None if v is None or not math.isfinite(v) else round(float(v), n)
+
+
+def _window_labels(run: RunData) -> np.ndarray:
+    """Target index for frames inside a sampling window, -1 elsewhere."""
+    t = np.array([f["t_ms"] for f in run.frames], dtype=np.float64)
+    lab = np.full(len(t), -1, dtype=np.int64)
+    for k, tg in enumerate(run.targets):
+        lab[(t >= tg["t_sample_ms"]) & (t < tg["t_off_ms"])] = k
+    return lab
+
+
+def target_angles(run: RunData, geom: ScreenGeometry) -> np.ndarray:
+    return np.array([geom.to_deg(tg["x"], tg["y"]) for tg in run.targets], dtype=np.float64)
+
+
+def fit_from_run(run: RunData, geom: ScreenGeometry) -> tuple[GazeModel, dict]:
+    feats, face = run.features()
+    lab = _window_labels(run)
+    use = face & (lab >= 0)
+    x, g = feats[use], lab[use]
+    keep = clean_samples(x, g)
+    angles = target_angles(run, geom)
+    model = fit_model(x[keep], angles[g[keep]], g[keep], geom.distance_cm)
+    report = {
+        "frames_total": len(run.frames),
+        "frames_in_windows": int((lab >= 0).sum()),
+        "frames_with_face": int(use.sum()),
+        "frames_used": int(keep.sum()),
+        "model": model.candidate,
+        "alpha": model.alpha,
+        "cv_median_deg": model.info["cv_median_deg"],
+        "fit_median_deg": model.info["fit_median_deg"],
+    }
+    return model, report
+
+
+def predict_run(run: RunData, model: GazeModel, params: OneEuroParams | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Raw and filtered (h, v) per frame, as the live estimator would give them.
+
+    Returns (raw, filtered, valid); invalid rows (no face, blink before any
+    estimate) are NaN.
+    """
+    feats, face = run.features()
+    n = len(feats)
+    raw = np.full((n, 2), np.nan)
+    filt = np.full((n, 2), np.nan)
+    valid = np.zeros(n, dtype=bool)
+    if face.any():
+        raw[face] = model.predict(feats[face])
+    f = OneEuro2D(params)
+    last = None
+    for i in range(n):
+        if not face[i]:
+            continue
+        if model.is_blink(feats[i]):
+            if last is not None:
+                filt[i] = last
+            continue
+        last = f(raw[i, 0], raw[i, 1], run.frames[i]["t_ms"] / 1000.0)
+        filt[i] = last
+        valid[i] = True
+    return raw, filt, valid
+
+
+def _jitter(hv: np.ndarray) -> float:
+    if len(hv) < 3:
+        return math.nan
+    return float(np.sqrt(np.mean(np.sum((hv - hv.mean(axis=0)) ** 2, axis=1))))
+
+
+def evaluate_run(run: RunData, model: GazeModel, geom: ScreenGeometry, params: OneEuroParams | None = None) -> dict:
+    raw, filt, valid = predict_run(run, model, params)
+    lab = _window_labels(run)
+    angles = target_angles(run, geom)
+    ppd = geom.px_per_deg_centre()
+    points = []
+    pooled = {"centre": [], "outer": []}
+    pooled_raw = {"centre": [], "outer": []}
+    signed = {"centre": [], "outer": []}
+    jitters = []
+    window_frames = 0
+    for k, tg in enumerate(run.targets):
+        inwin = lab == k
+        window_frames += int(inwin.sum())
+        m = inwin & valid
+        region = geom.region(tg["x"])
+        row = {"i": tg["i"], "x": round(tg["x"]), "y": round(tg["y"]), "region": region, "frames": int(m.sum())}
+        if m.sum() >= 3:
+            e = angular_errors(filt[m], np.repeat(angles[k][None, :], m.sum(), 0), geom.distance_cm)
+            er = angular_errors(raw[m], np.repeat(angles[k][None, :], m.sum(), 0), geom.distance_cm)
+            j = _jitter(filt[m])
+            pooled[region].append(e)
+            pooled_raw[region].append(er)
+            signed[region].append(filt[m] - angles[k])
+            jitters.append(j)
+            row.update(median_deg=_r(np.median(e)), raw_median_deg=_r(np.median(er)), jitter_deg=_r(j),
+                       bias_h_deg=_r(np.median(filt[m, 0] - angles[k][0])), bias_v_deg=_r(np.median(filt[m, 1] - angles[k][1])))  # fmt: skip
+        points.append(row)
+
+    def med(lst):
+        return float(np.median(np.concatenate(lst))) if lst else math.nan
+
+    regions = {}
+    for reg in ("centre", "outer"):
+        e = med(pooled[reg])
+        s = np.concatenate(signed[reg]) if signed[reg] else np.zeros((0, 2))
+        regions[reg] = {
+            "median_deg": _r(e),
+            "median_px_at_centre_scale": _r(e * ppd, 0),
+            "raw_median_deg": _r(med(pooled_raw[reg])),
+            "p80_deg": _r(float(np.percentile(np.concatenate(pooled[reg]), 80))) if pooled[reg] else None,
+            "bias_h_deg": _r(np.median(s[:, 0])) if len(s) else None,
+            "bias_v_deg": _r(np.median(s[:, 1])) if len(s) else None,
+            "points": len(pooled[reg]),
+        }
+    all_err = med(pooled["centre"] + pooled["outer"])
+    jitter = float(np.median(jitters)) if jitters else math.nan
+    used = int(sum(len(x) for x in pooled["centre"] + pooled["outer"]))
+    w3 = {
+        "pass": bool(regions["centre"]["median_deg"] is not None and regions["centre"]["median_deg"] <= W3_CENTRE_DEG
+                     and regions["outer"]["median_deg"] is not None and regions["outer"]["median_deg"] <= W3_OUTER_DEG),
+        "centre": regions["centre"],
+        "outer": regions["outer"],
+        "all_median_deg": _r(all_err),
+        "frames_used": used,
+        "frames_in_windows": window_frames,
+        "limits_deg": {"centre": W3_CENTRE_DEG, "outer": W3_OUTER_DEG},
+    }  # fmt: skip
+    w4 = {
+        "pass": bool(math.isfinite(jitter) and jitter <= W4_JITTER_DEG),
+        "median_rms_deg": _r(jitter),
+        "worst_rms_deg": _r(max(jitters)) if jitters else None,
+        "limit_deg": W4_JITTER_DEG,
+    }
+    out = {"w3": w3, "w4": w4, "w5": latency(run), "points": points, "px_per_deg_centre": _r(ppd, 1)}
+    if run.meta.get("flash"):
+        out["flash"] = flash_latency(run)
+    return out
+
+
+def latency(run: RunData) -> dict:
+    g = np.array([f["gaze_ms"] for f in run.frames if "gaze_ms" in f], dtype=np.float64)
+    tr = np.array([f["track_ms"] for f in run.frames], dtype=np.float64)
+    if len(g) == 0:
+        return {"pass": False, "note": "no live gaze samples in this run"}
+    p95 = float(np.percentile(g, 95))
+    return {
+        "pass": bool(p95 <= W5_P95_MS),
+        "capture_to_gaze_ms": {"p50": _r(np.percentile(g, 50)), "p95": _r(p95), "max": _r(g.max())},
+        "tracker_ms": {"p50": _r(np.percentile(tr, 50)), "p95": _r(np.percentile(tr, 95))},
+        "limit_ms": W5_P95_MS,
+        "fps": _r(len(run.frames) / ((run.frames[-1]["t_ms"] - run.frames[0]["t_ms"]) / 1000.0), 1) if len(run.frames) > 1 else None,
+    }
+
+
+def flash_latency(run: RunData) -> dict:
+    """Delay from each screen switch to the first frame whose brightness crossed halfway."""
+    t = np.array([f["t_ms"] for f in run.frames], dtype=np.float64)
+    b = np.array([f.get("brightness", 0.0) for f in run.frames], dtype=np.float64)
+    delays = []
+    ev = run.meta["flash"]
+    for k, e in enumerate(ev):
+        t_sw = e["t_ms"]
+        t_next = ev[k + 1]["t_ms"] if k + 1 < len(ev) else t_sw + 600
+        before = b[(t < t_sw) & (t >= t_sw - 300)]
+        after = b[(t >= t_sw + 300) & (t < t_next)]
+        if len(before) < 2 or len(after) < 2:
+            continue
+        lo, hi = float(np.median(before)), float(np.median(after))
+        if abs(hi - lo) < 2.0:  # the face barely changed brightness; can't time it
+            continue
+        mid = (lo + hi) / 2
+        cand = np.flatnonzero((t >= t_sw) & (t < t_next) & ((b - mid) * np.sign(hi - lo) > 0))
+        if len(cand):
+            delays.append(t[cand[0]] - t_sw)
+    if not delays:
+        return {"measured": False, "note": "the screen switch did not change the camera image enough to time it"}
+    d = np.array(delays)
+    return {"measured": True, "switches": len(d), "screen_to_frame_ms": {"p50": _r(np.median(d)), "max": _r(d.max())}}
+
+
+def drift(before: dict, after: dict, minutes: float) -> dict:
+    b, a = before["w3"]["all_median_deg"], after["w3"]["all_median_deg"]
+    if b is None or a is None:
+        return {"pass": False, "note": "a validation pass had no usable frames"}
+    grow = a - b
+    return {
+        "pass": bool(grow <= W6_DRIFT_DEG),
+        "minutes": round(minutes, 1),
+        "before_deg": b,
+        "after_deg": a,
+        "growth_deg": round(grow, 2),
+        "centre_after_deg": after["w3"]["centre"]["median_deg"],
+        "outer_after_deg": after["w3"]["outer"]["median_deg"],
+        "limit_deg": W6_DRIFT_DEG,
+    }

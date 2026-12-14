@@ -7,6 +7,13 @@ Phase 0 commands
   record    record a session for gate W2 (10 minutes by default)
   verify    gate W2: replay a session twice and compare with the live run
   phase0    all of the above in order, with one summary to send back
+
+Phase 1 commands
+  calibrate  28-dot calibration, then a 21-dot accuracy check (gates W3, W4, W5)
+  validate   accuracy check only, with the saved calibration
+  phase1     calibrate, check, wait 15 minutes, check again (adds W6), one summary
+  try        full-screen view of the live gaze point
+  refit      fit and score again from saved runs, offline
 """
 
 from __future__ import annotations
@@ -242,6 +249,244 @@ def compact_summary(s: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- Phase 1
+
+
+def _size(text: str, kind=int):
+    w, h = text.lower().split("x")
+    return kind(w), kind(h)
+
+
+def _screen_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--screen-px", help="screen size in pixels, e.g. 3440x1440 (default: the primary screen)")
+    p.add_argument("--screen-cm", help="visible screen size in cm, e.g. 93.7x39.2 (default: 0.2724 mm pixels, the MAG401QR)")
+    p.add_argument("--distance-cm", type=float, default=60.0, help="eyes to screen (default 60)")
+    p.add_argument("--settle", type=float, default=1.0, help="seconds per dot before sampling (default 1.0)")
+    p.add_argument("--sample", type=float, default=1.0, help="seconds per dot of sampling (default 1.0)")
+
+
+def _geom(a):
+    from webcamgaze.screen import build_geometry
+
+    px = _size(a.screen_px) if a.screen_px else None
+    cm = _size(a.screen_cm, float) if a.screen_cm else None
+    g = build_geometry(px, cm, a.distance_cm)
+    if cm is None and (g.width_px, g.height_px) != (3440, 1440):
+        print(
+            f"Note: the screen is {g.width_px}x{g.height_px}. Its size in cm was assumed from the MAG401QR's pixel size; "
+            "pass --screen-cm WIDTHxHEIGHT for another monitor."
+        )
+    return g
+
+
+def _timing(a):
+    from webcamgaze.run import Timing
+
+    return Timing(settle_s=a.settle, sample_s=a.sample)
+
+
+def _describe_setup(geom, cam: dict | None = None) -> str:
+    from webcamgaze.screen import windows_scale_percent
+
+    scale = windows_scale_percent()
+    s = (
+        f"Screen {geom.width_px}x{geom.height_px} px, {geom.width_cm:.1f}x{geom.height_cm:.1f} cm at {geom.distance_cm:g} cm "
+        f"({geom.px_per_deg_centre():.1f} px per degree at the centre)"
+    )
+    if scale:
+        s += f", Windows scaling {scale}%"
+    if cam:
+        s += f" | camera {cam.get('width')}x{cam.get('height')} {cam.get('fourcc')} via {cam.get('backend')}"
+    return s
+
+
+def print_validation(v: dict) -> None:
+    w3, w4, w5 = v["w3"], v["w4"], v["w5"]
+    c, o = w3["centre"], w3["outer"]
+    print(f"\nW3 {_verdict(w3['pass'])}  accuracy on 21 held-out dots (median of the filtered gaze)")
+    print(f"  centre third  {c['median_deg']} deg (limit 3.0), about {c['median_px_at_centre_scale']} px; unfiltered {c['raw_median_deg']} deg")
+    print(f"  outer thirds  {o['median_deg']} deg (limit 4.5); unfiltered {o['raw_median_deg']} deg")
+    print(f"  bias h/v      centre {c['bias_h_deg']}/{c['bias_v_deg']} deg, outer {o['bias_h_deg']}/{o['bias_v_deg']} deg (+h right, +v down)")
+    print(f"W4 {_verdict(w4['pass'])}  jitter while fixating: median {w4['median_rms_deg']} deg RMS (limit 1.0), worst dot {w4['worst_rms_deg']}")
+    if "capture_to_gaze_ms" in w5:
+        g = w5["capture_to_gaze_ms"]
+        print(f"W5 {_verdict(w5['pass'])}  frame capture to gaze sample p50 {g['p50']} ms, p95 {g['p95']} ms (limit 80), {w5['fps']} fps")
+    fl = v.get("flash")
+    if fl and fl.get("measured"):
+        print(f"  screen change to camera frame: median {fl['screen_to_frame_ms']['p50']} ms (display plus camera delay, not in W5)")
+    elif fl:
+        print(f"  screen-flash timing: {fl.get('note')}")
+
+
+def _worst(points: list[dict], n: int = 3) -> str:
+    pts = [p for p in points if p.get("median_deg") is not None]
+    pts.sort(key=lambda p: -p["median_deg"])
+    return ", ".join(f"({p['x']},{p['y']}) {p['median_deg']} deg" for p in pts[:n])
+
+
+def compact_phase1(s: dict) -> str:
+    sy, cal, val = s["system"], s["calibration"], s["validation"]
+    w3, w4, w5 = val["w3"], val["w4"], val["w5"]
+    g = w5.get("capture_to_gaze_ms", {})
+    fl = val.get("flash") or {}
+    lines = [
+        f"webcamgaze {sy['webcamgaze']} | {sy['os']} | Python {sy['python']} | mediapipe {sy['mediapipe']} | opencv {sy['opencv']}",
+        s["setup"],
+        f"Calibration: frames used {cal['frames_used']}/{cal['frames_in_windows']} | model {cal['model']} alpha {cal['alpha']:g} | "
+        f"cross-validated median {cal['cv_median_deg']} deg, fit {cal['fit_median_deg']} deg",
+        f"W3 {_verdict(w3['pass'])}: centre {w3['centre']['median_deg']} deg (raw {w3['centre']['raw_median_deg']}, p80 {w3['centre']['p80_deg']}, "
+        f"bias h/v {w3['centre']['bias_h_deg']}/{w3['centre']['bias_v_deg']}) | outer {w3['outer']['median_deg']} deg "
+        f"(raw {w3['outer']['raw_median_deg']}, p80 {w3['outer']['p80_deg']}, bias h/v {w3['outer']['bias_h_deg']}/{w3['outer']['bias_v_deg']}) | "
+        f"frames {w3['frames_used']}/{w3['frames_in_windows']}",
+        f"W4 {_verdict(w4['pass'])}: jitter median {w4['median_rms_deg']} deg, worst {w4['worst_rms_deg']}",
+        f"W5 {_verdict(w5.get('pass', False))}: capture to gaze p50/p95 {g.get('p50')}/{g.get('p95')} ms | tracker p50/p95 "
+        f"{w5.get('tracker_ms', {}).get('p50')}/{w5.get('tracker_ms', {}).get('p95')} ms | {w5.get('fps')} fps | "
+        f"screen to frame p50 {fl.get('screen_to_frame_ms', {}).get('p50')} ms",
+    ]
+    w6 = s.get("w6")
+    if w6 and "growth_deg" in w6:
+        lines.append(f"W6 {_verdict(w6['pass'])}: {w6['before_deg']} -> {w6['after_deg']} deg after {w6['minutes']} min ({w6['growth_deg']:+}) | "
+                     f"centre {w6['centre_after_deg']} outer {w6['outer_after_deg']}")  # fmt: skip
+    elif w6:
+        lines.append(f"W6 not run: {w6.get('note')}")
+    lines.append(f"Worst dots: {_worst(val['points'])}")
+    return "\n".join(lines)
+
+
+def _beep() -> None:
+    try:
+        import winsound
+
+        winsound.MessageBeep()
+    except ImportError:
+        print("\a", end="", flush=True)
+
+
+def _wait_minutes(minutes: float) -> float:
+    """Countdown in the console; Ctrl+C ends the wait early. Returns minutes waited."""
+    start = time.monotonic()
+    end = start + minutes * 60
+    print(f"\nNow use the PC normally for {minutes:g} minutes from your usual seat: read, browse, work.")
+    print("Don't recalibrate or move the camera or the screen. Press Ctrl+C to end the wait early.")
+    try:
+        while time.monotonic() < end:
+            left = end - time.monotonic()
+            print(f"  {int(left // 60):2d}:{int(left % 60):02d} left", flush=True)
+            time.sleep(min(60.0, max(0.1, left)))
+    except KeyboardInterrupt:
+        print("  wait ended early")
+    _beep()
+    return (time.monotonic() - start) / 60
+
+
+def _calibrate(a, geom, params):
+    from webcamgaze.phase1 import calibrate_and_validate, open_session
+
+    with open_session(_cfg(a), geom, None, None) as s:
+        print(_describe_setup(geom, s.camera_info))
+        res = calibrate_and_validate(s, geom, _timing(a), params, flash=not a.no_flash)
+        res["setup"] = _describe_setup(geom, s.camera_info)
+    return res
+
+
+def cmd_calibrate(a) -> int:
+    from webcamgaze import sysinfo
+    from webcamgaze.filters import OneEuroParams
+
+    geom = _geom(a)
+    res = _calibrate(a, geom, OneEuroParams())
+    res["system"] = sysinfo.collect()
+    print_validation(res["validation"])
+    path = _save(res, "calibrate", a.out)
+    print(f"\nSaved {path}")
+    v = res["validation"]
+    return 0 if v["w3"]["pass"] and v["w4"]["pass"] and v["w5"].get("pass") else 2
+
+
+def _validate_with_active(a, flash: bool) -> dict:
+    from webcamgaze.evaluate import evaluate_run
+    from webcamgaze.phase1 import check_match, load_active, open_session, validate
+    from webcamgaze.run import GazeEstimator
+
+    model, geom, cam_saved, params = load_active()
+    with open_session(_cfg(a), geom, GazeEstimator(model, geom, params), None) as s:
+        why = check_match(geom, cam_saved, _geom(a), s.camera_info)
+        if why:
+            raise RuntimeError("The saved calibration does not fit this setup: " + "; ".join(why) + ". Run `wcg calibrate`.")
+        run = validate(s, geom, _timing(a), flash)
+    r = evaluate_run(run, model, geom, params)
+    r["run"] = str(run.folder)
+    return r
+
+
+def cmd_validate(a) -> int:
+    r = _validate_with_active(a, not a.no_flash)
+    print_validation(r)
+    print(f"Saved {_save(r, 'validate', a.out)}")
+    return 0 if r["w3"]["pass"] else 2
+
+
+def cmd_phase1(a) -> int:
+    from webcamgaze import sysinfo
+    from webcamgaze.evaluate import drift
+    from webcamgaze.filters import OneEuroParams
+
+    started = time.time()
+    system = sysinfo.collect()
+    geom = _geom(a)
+    res = _calibrate(a, geom, OneEuroParams())
+    res["system"] = system
+    print_validation(res["validation"])
+    if a.drift_minutes > 0:
+        waited = _wait_minutes(a.drift_minutes)
+        print("\nSecond accuracy check (W6). The window opens again; press Space when ready.")
+        second = _validate_with_active(a, flash=False)
+        print_validation(second)
+        res["validation_later"] = second
+        res["w6"] = drift(res["validation"], second, waited)
+    else:
+        res["w6"] = {"pass": False, "note": "skipped (--drift-minutes 0)"}
+    res["minutes_total"] = round((time.time() - started) / 60, 1)
+    path = _save(res, "phase1", a.summary)
+    print("\n================ Phase 1 summary (send this back) ================")
+    print(compact_phase1(res))
+    print("==================================================================")
+    print(f"Full results: {path}")
+    v = res["validation"]
+    ok = v["w3"]["pass"] and v["w4"]["pass"] and v["w5"].get("pass") and res["w6"].get("pass")
+    return 0 if ok else 2
+
+
+def cmd_try(a) -> int:
+    from webcamgaze.phase1 import check_match, live_view, load_active, open_session
+    from webcamgaze.run import GazeEstimator
+
+    model, geom, cam_saved, params = load_active()
+    with open_session(_cfg(a), geom, GazeEstimator(model, geom, params), None) as s:
+        why = check_match(geom, cam_saved, geom, s.camera_info)
+        if why:
+            print("Warning: " + "; ".join(why) + ". Gaze will be off until you calibrate again.")
+        live_view(s, a.seconds)
+    return 0
+
+
+def cmd_refit(a) -> int:
+    from webcamgaze.filters import OneEuroParams
+    from webcamgaze.phase1 import refit
+
+    params = OneEuroParams(a.min_cutoff, a.beta)
+    r = refit(Path(a.calibration), [Path(v) for v in a.validation], None, params)
+    c = r["calibration"]
+    print(f"Calibration: model {c['model']} alpha {c['alpha']:g}, cross-validated {c['cv_median_deg']} deg, frames {c['frames_used']}")
+    for v in r["validations"]:
+        print(f"\n{v['run']}")
+        print_validation(v)
+    if "w6" in r:
+        print(f"\nW6 {_verdict(r['w6']['pass'])}: {r['w6'].get('before_deg')} -> {r['w6'].get('after_deg')} deg")
+    print(f"Saved {_save(r, 'refit', a.out)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="wcg", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -290,6 +535,41 @@ def build_parser() -> argparse.ArgumentParser:
     z.add_argument("--out", help="folder to put the session folder in")
     z.add_argument("--summary", help="where to write the summary JSON")
     z.set_defaults(func=cmd_phase0)
+
+    c1 = sub.add_parser("calibrate", help="calibrate, then check accuracy (W3, W4, W5)")
+    _camera_args(c1)
+    _screen_args(c1)
+    c1.add_argument("--no-flash", action="store_true", help="skip the 6-second screen-flash delay check")
+    c1.add_argument("--out")
+    c1.set_defaults(func=cmd_calibrate)
+
+    v1 = sub.add_parser("validate", help="accuracy check with the saved calibration")
+    _camera_args(v1)
+    _screen_args(v1)
+    v1.add_argument("--no-flash", action="store_true")
+    v1.add_argument("--out")
+    v1.set_defaults(func=cmd_validate)
+
+    p1 = sub.add_parser("phase1", help="calibrate, check, wait, check again (W3 to W6)")
+    _camera_args(p1)
+    _screen_args(p1)
+    p1.add_argument("--no-flash", action="store_true")
+    p1.add_argument("--drift-minutes", type=float, default=15.0, help="wait before the second check (default 15, 0 skips W6)")
+    p1.add_argument("--summary", help="where to write the summary JSON")
+    p1.set_defaults(func=cmd_phase1)
+
+    t1 = sub.add_parser("try", help="show the live gaze point full screen")
+    _camera_args(t1)
+    t1.add_argument("--seconds", type=float, default=None, help="stop after this long (default: Esc)")
+    t1.set_defaults(func=cmd_try)
+
+    r1 = sub.add_parser("refit", help="fit and score again from saved runs")
+    r1.add_argument("calibration", help="calibration run folder")
+    r1.add_argument("validation", nargs="*", help="validation run folders, oldest first")
+    r1.add_argument("--min-cutoff", type=float, default=0.8, help="One Euro min cutoff in Hz")
+    r1.add_argument("--beta", type=float, default=0.04, help="One Euro beta per deg/s")
+    r1.add_argument("--out")
+    r1.set_defaults(func=cmd_refit)
     return p
 
 
@@ -300,6 +580,13 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nStopped.")
         return 130
-    except RuntimeError as e:
+    except Exception as e:
+        from webcamgaze.targets import Aborted
+
+        if isinstance(e, Aborted):
+            print("\nStopped with Esc. Nothing was scored; run the command again when ready.")
+            return 130
+        if not isinstance(e, RuntimeError):
+            raise
         print(f"Error: {e}", file=sys.stderr)
         return 1
