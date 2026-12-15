@@ -48,6 +48,23 @@ def target_angles(run: RunData, geom: ScreenGeometry) -> np.ndarray:
     return np.array([geom.to_deg(tg["x"], tg["y"]) for tg in run.targets], dtype=np.float64)
 
 
+def eye_width_px(run: RunData) -> float:
+    """Median eye width (corner to corner, both eyes) in camera pixels.
+
+    The tracker's accuracy depends on how many pixels the eyes cover, so this
+    is the number to compare between cameras and camera positions.
+    """
+    from webcamgaze.features import EYE_L, EYE_R, NUM_LANDMARKS
+
+    w, h = run.meta["frame_size"]
+    raw = run.landmarks[run.landmarks[:, 0] > 0.5] if len(run.landmarks) else run.landmarks
+    if not len(raw):
+        return math.nan
+    lm = raw[:, 1 : 1 + NUM_LANDMARKS * 3].reshape(-1, NUM_LANDMARKS, 3)[:, :, :2] * np.array([w, h])
+    widths = [np.linalg.norm(lm[:, e[0]] - lm[:, e[1]], axis=1) for e in (EYE_R, EYE_L)]
+    return float(np.median(np.concatenate(widths)))
+
+
 def fit_from_run(run: RunData, geom: ScreenGeometry) -> tuple[GazeModel, dict]:
     feats, face = run.features()
     lab = _window_labels(run)
@@ -61,6 +78,7 @@ def fit_from_run(run: RunData, geom: ScreenGeometry) -> tuple[GazeModel, dict]:
         "frames_in_windows": int((lab >= 0).sum()),
         "frames_with_face": int(use.sum()),
         "frames_used": int(keep.sum()),
+        "eye_width_px": _r(eye_width_px(run), 1),
         "model": model.candidate,
         "alpha": model.alpha,
         "cv_median_deg": model.info["cv_median_deg"],

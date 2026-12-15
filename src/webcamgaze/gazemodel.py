@@ -66,6 +66,10 @@ CANDIDATES = (
     Candidate("quad+per-eye+pos", ("eh", "ev", "elid"), ("u_r", "u_l", "yaw", "pitch", "roll", "tx", "ty", "tz")),
 )
 ALPHAS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0)
+# Live gaze holds its last estimate when the eyes are this much less open than
+# during calibration. 0.6 let half blinks through, which threw single dots off
+# by 10 to 20 degrees in the first real runs; 0.8 removes them.
+LIVE_BLINK_RATIO = 0.8
 _BI = {n: i for i, n in enumerate(BASE_VARS)}
 
 
@@ -132,7 +136,8 @@ class GazeModel:
         h, v = self.predict(x[None, :])[0]
         return float(h), float(v)
 
-    def is_blink(self, x: np.ndarray, ratio: float = 0.6) -> bool:
+    def is_blink(self, x: np.ndarray, ratio: float = LIVE_BLINK_RATIO) -> bool:
+        """True for a blink or a half-closed eye, whose iris points are unreliable."""
         ear = (x[_I["ear_l"]] + x[_I["ear_r"]]) / 2
         return bool(ear < ratio * self.ear_ref)
 

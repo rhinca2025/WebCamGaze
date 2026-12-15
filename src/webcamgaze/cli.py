@@ -333,7 +333,7 @@ def compact_phase1(s: dict) -> str:
         f"webcamgaze {sy['webcamgaze']} | {sy['os']} | Python {sy['python']} | mediapipe {sy['mediapipe']} | opencv {sy['opencv']}",
         s["setup"],
         f"Calibration: frames used {cal['frames_used']}/{cal['frames_in_windows']} | model {cal['model']} alpha {cal['alpha']:g} | "
-        f"cross-validated median {cal['cv_median_deg']} deg, fit {cal['fit_median_deg']} deg",
+        f"cross-validated median {cal['cv_median_deg']} deg, fit {cal['fit_median_deg']} deg | eye width {cal.get('eye_width_px')} px",
         f"W3 {_verdict(w3['pass'])}: centre {w3['centre']['median_deg']} deg (raw {w3['centre']['raw_median_deg']}, p80 {w3['centre']['p80_deg']}, "
         f"bias h/v {w3['centre']['bias_h_deg']}/{w3['centre']['bias_v_deg']}) | outer {w3['outer']['median_deg']} deg "
         f"(raw {w3['outer']['raw_median_deg']}, p80 {w3['outer']['p80_deg']}, bias h/v {w3['outer']['bias_h_deg']}/{w3['outer']['bias_v_deg']}) | "
