@@ -11,8 +11,10 @@ Phase 1 decides whether a calibrated webcam is good enough to drive the PC. If W
 
 ## How it works
 
-1. **Calibration (about 3 minutes).** 28 dots on a 7 by 4 grid: columns at 3, 19, 35, 50, 65, 81 and 97 % of the width, rows at 5, 35, 65 and 95 % of the height. Each dot shows a shrinking ring for 1 s while your eyes get there, then holds still for 1 s of sampling. Then four head-move rounds of 9 dots (columns 19, 50 and 81 %, rows 20, 50 and 80 %) with the head held turned left, turned right, tilted up and tilted down, eyes following the dots. `--no-head-moves` skips them.
+1. **Calibration (about 3 to 4 minutes).** 28 dots on a 7 by 4 grid: columns at 3, 19, 35, 50, 65, 81 and 97 % of the width, rows at 5, 35, 65 and 95 % of the height. Each dot shows a shrinking ring for 1 s while your eyes get there, then waits until you click the left mouse button (anywhere) or press Space while looking at it. The frames from 0.8 s before the click to 0.1 s before it are used, never earlier than 0.6 s after the dot appeared, so the eyes have arrived and the click's own small movement is left out. `--timed-dots` brings back fixed timing (1 s settle, then 1 s of sampling). Then four head-move rounds of 9 dots (columns 19, 50 and 81 %, rows 20, 50 and 80 %) with the head held turned left, turned right, tilted up and tilted down, eyes following the dots. `--no-head-moves` skips them.
 2. **Fit.** Every tracked frame is turned into 14 features: iris position in each eye, iris height between the eyelids, eye openness, head yaw, pitch and roll, and head position. Four small ridge-regression models map them to gaze angles, and the one with the lowest leave-one-dot-out error is kept. Blinks and glances away are dropped first. Head position is not used: it never repeats between sessions.
+
+   Why the click: with fixed timing a dot is sampled whether or not the eyes are on it yet, and a late or wandering look becomes a wrong calibration point. Confirming each dot, as commercial trackers such as Beam do in their own calibration, samples only when you say you are looking, and lets you set the pace.
 
    Why the head-move rounds: during the 28 dots the head turns a little toward each dot, so head pose moves together with gaze and the fit can use it as a stand-in for where you look. In the Dec 15 lit runs, a 1° change in head pitch between calibration and the check then moved every estimate about 5° down. Holding the head turned while the eyes do the work separates the two.
 3. **Accuracy check (about 1 minute).** 21 different dots on a 7 by 3 grid, with the calibration running live and smoothed by a One Euro filter. This gives W3, W4 and W5. A 6-second screen switch between dark and light grey (under once a second) then times how long the camera takes to see a change, which W5's timing cannot include.
@@ -43,7 +45,8 @@ git checkout phase-1
 (`git checkout phase-1` is only needed until the pull request is merged.)
 
 * Press **Space** when the window says "Face found". **Esc** stops at any time.
-* Look at the **centre** of each dot until it moves. For dots near the edges, turn your head the way you naturally would.
+* **Calibration:** look at the **centre** of each dot. When its ring has closed and you are looking at it, **click** the left mouse button (anywhere on the screen) or press **Space**. There is no hurry. For dots near the edges, turn your head the way you naturally would.
+* **Accuracy checks:** the dots move on by themselves. Just look at the centre of each one.
 * After the first check, the console counts down 15 minutes. Use the PC normally from your usual seat. Then a beep, the window opens again, and you press Space for the second check.
 
 **Send back** the block printed between the `Phase 1 summary` lines. It holds numbers only.

@@ -85,6 +85,7 @@ class Display(Protocol):
 
 ESC = 27
 SPACE = 32
+CLICK = 256  # left mouse button, from Display.poll (outside the 0-255 key range)
 
 
 class OpenCvDisplay:
@@ -97,6 +98,7 @@ class OpenCvDisplay:
         self.canvas = np.zeros((self.h, self.w, 3), np.uint8)
         self._cv2 = None
         self.rect: list[int] | None = None  # where the window really landed, for the run record
+        self._clicked = False
 
     def open(self) -> None:
         import cv2
@@ -108,6 +110,7 @@ class OpenCvDisplay:
         cv2.namedWindow(self.NAME, cv2.WINDOW_NORMAL)
         cv2.moveWindow(self.NAME, 0, 0)
         cv2.setWindowProperty(self.NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+        cv2.setMouseCallback(self.NAME, self._on_mouse)
         self.fill(40)
         self.poll(50)
         try:
@@ -162,8 +165,18 @@ class OpenCvDisplay:
         self._text(lines, y0=int(60 * max(0.8, self.h / 900)))
         self._show()
 
+    def _on_mouse(self, event, x, y, flags, param) -> None:
+        if event == self._cv2.EVENT_LBUTTONDOWN:
+            self._clicked = True
+
     def poll(self, wait_ms: int = 1) -> int:
-        return self._cv2.waitKey(max(1, wait_ms)) & 0xFF
+        """Key code (0-255; 255 means none), or CLICK if the left button was pressed and no key was."""
+        key = self._cv2.waitKey(max(1, wait_ms)) & 0xFF
+        if self._clicked:
+            self._clicked = False
+            if key == 255:
+                return CLICK
+        return key
 
     def close(self) -> None:
         if self._cv2 is not None:

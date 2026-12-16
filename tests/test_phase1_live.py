@@ -25,8 +25,8 @@ def frames(portrait):
 
 def test_calibrate_and_validate_offline(model, frames, tmp_path, monkeypatch):
     geom = ScreenGeometry()
-    timing = Timing(settle_s=0.05, sample_s=0.25, start_delay_s=0.05)
-    display = NullDisplay()
+    timing = Timing(settle_s=0.05, sample_s=0.25, start_delay_s=0.05, click_min_s=0.3, click_floor_s=0.0, click_window_s=0.3, click_gap_s=0.0)
+    display = NullDisplay()  # presses Space at every poll, so each calibration dot is confirmed at click_min_s
     cam = FakeCamera(frames, fps=30)
     with open_session(None, geom, None, display, camera=cam) as s:
         res = calibrate_and_validate(s, geom, timing, OneEuroParams(), flash=True, start_timeout_s=20)
@@ -36,7 +36,10 @@ def test_calibrate_and_validate_offline(model, frames, tmp_path, monkeypatch):
     heads = [t["head"] for t in cal_run.targets]
     assert len(heads) == 28 + 4 * 9 and heads[:28] == ["natural"] * 28
     assert [heads[28 + 9 * k] for k in range(4)] == ["left", "right", "up", "down"]
-    assert cal_run.meta["head_moves"] is True
+    assert cal_run.meta["head_moves"] is True and cal_run.meta["click_confirm"] is True
+    for t in cal_run.targets:  # click-confirmed: the window ends at the click, which ended the dot
+        assert t["t_on_ms"] <= t["t_sample_ms"] < t["t_sample_end_ms"] <= t["t_click_ms"] <= t["t_off_ms"]
+        assert t["t_click_ms"] - t["t_on_ms"] >= 300
     assert val["w5"]["capture_to_gaze_ms"]["p95"] > 0
     assert len(val["points"]) == 21
     assert "flash" in val  # ran; a still photo cannot show the flash, so it reports why
@@ -49,6 +52,7 @@ def test_calibrate_and_validate_offline(model, frames, tmp_path, monkeypatch):
     assert r["validations"][0]["w3"]["all_median_deg"] == val["w3"]["all_median_deg"]
     run = RunData.load(__import__("pathlib").Path(val["run"]))
     assert run.meta["kind"] == "validation" and len(run.landmarks) == len(run.frames)
+    assert not any("t_click_ms" in t for t in run.targets)  # the check stays timed
     assert any("x" in f for f in run.frames)  # the live estimator produced gaze points
 
     # CLI refit on the same folders.
@@ -62,6 +66,7 @@ def test_parser_has_phase1_commands():
     a = p.parse_args(["phase1", "--camera", "1"])
     assert (a.drift_minutes, a.distance_cm, a.settle, a.sample) == (15.0, 60.0, 1.0, 1.0)
     assert a.no_head_moves is False and p.parse_args(["calibrate", "--no-head-moves"]).no_head_moves
+    assert a.timed_dots is False and p.parse_args(["phase1", "--timed-dots"]).timed_dots
     for cmd in ("calibrate", "validate", "try"):
         assert p.parse_args([cmd]).cmd == cmd
     assert p.parse_args(["refit", "a", "b", "c"]).validation == ["b", "c"]

@@ -40,7 +40,8 @@ def _window_labels(run: RunData) -> np.ndarray:
     t = np.array([f["t_ms"] for f in run.frames], dtype=np.float64)
     lab = np.full(len(t), -1, dtype=np.int64)
     for k, tg in enumerate(run.targets):
-        lab[(t >= tg["t_sample_ms"]) & (t < tg["t_off_ms"])] = k
+        end = tg.get("t_sample_end_ms", tg["t_off_ms"])  # click-confirmed dots end before the click
+        lab[(t >= tg["t_sample_ms"]) & (t < end)] = k
     return lab
 
 

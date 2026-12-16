@@ -34,7 +34,7 @@ from webcamgaze.features import gaze_features
 from webcamgaze.filters import OneEuro2D, OneEuroParams
 from webcamgaze.gazemodel import GazeModel
 from webcamgaze.screen import ScreenGeometry
-from webcamgaze.targets import ESC, SPACE, Aborted, Display, Target
+from webcamgaze.targets import CLICK, ESC, SPACE, Aborted, Display, Target
 from webcamgaze.tracker import RAW_BYTES, RAW_FLOATS, FaceTracker
 
 FORMAT_VERSION = 1
@@ -45,9 +45,27 @@ class Timing:
     settle_s: float = 1.0  # target shown, eyes travelling and settling: not used
     sample_s: float = 1.0  # target held still: frames used for fitting and scoring
     start_delay_s: float = 0.6  # blank pause after Space, before the first target
+    # Click-to-confirm dots (calibration): the user clicks, or presses Space, once
+    # they are looking at the dot. Frames from click_window_s before the click to
+    # click_gap_s before it are used, and never earlier than click_floor_s after
+    # the dot appeared (eyes still travelling). Clicks before click_min_s are ignored.
+    click_min_s: float = 1.0
+    click_floor_s: float = 0.6
+    click_window_s: float = 0.8
+    click_gap_s: float = 0.1
 
     def to_dict(self) -> dict:
-        return {"settle_s": self.settle_s, "sample_s": self.sample_s, "start_delay_s": self.start_delay_s}
+        return {
+            "settle_s": self.settle_s, "sample_s": self.sample_s, "start_delay_s": self.start_delay_s,
+            "click_min_s": self.click_min_s, "click_floor_s": self.click_floor_s,
+            "click_window_s": self.click_window_s, "click_gap_s": self.click_gap_s,
+        }  # fmt: skip
+
+    def click_window_ms(self, t_on_ms: float, t_click_ms: float) -> tuple[float, float]:
+        """Sampling window (start, end) in ms for a dot shown at t_on and clicked at t_click."""
+        start = max(t_on_ms + self.click_floor_s * 1000.0, t_click_ms - self.click_window_s * 1000.0)
+        end = t_click_ms - self.click_gap_s * 1000.0
+        return start, max(start, end)
 
 
 class GazeEstimator:
@@ -251,10 +269,14 @@ def show_targets(
     timing: Timing,
     t0_ns: int,
     tag: dict | None = None,
+    click: bool = False,
 ) -> list[dict]:
     """Show each target in turn and return when each appeared, sampled and ended.
 
-    ``tag`` is copied into every target record (the head-move round, say).
+    ``tag`` is copied into every target record (the head-move round, say). With
+    ``click`` each dot stays until the user clicks or presses Space (after
+    ``timing.click_min_s``), and the sampling window ends just before the click;
+    otherwise each dot is timed: ``settle_s`` then ``sample_s``.
     """
     out = []
     loop.recording.set()
@@ -266,22 +288,37 @@ def show_targets(
     for t in targets:
         _check(loop)
         t_on = _now_ms(t0_ns)
-        t_sample = None
-        total = timing.settle_s + timing.sample_s
-        while True:
-            el = (_now_ms(t0_ns) - t_on) / 1000.0
-            if el >= total:
-                break
-            sampling = el >= timing.settle_s
-            if sampling and t_sample is None:
-                t_sample = _now_ms(t0_ns)
-            display.target(t.x, t.y, min(1.0, el / timing.settle_s), sampling)
-            if display.poll(10) == ESC:
-                raise Aborted()
-        t_off = _now_ms(t0_ns)
-        out.append({"i": t.i, "x": t.x, "y": t.y, "t_on_ms": round(t_on, 3),
-                    "t_sample_ms": round(t_sample if t_sample is not None else t_on + timing.settle_s * 1000, 3),
-                    "t_off_ms": round(t_off, 3), **(tag or {})})  # fmt: skip
+        rec = {"i": t.i, "x": t.x, "y": t.y, "t_on_ms": round(t_on, 3)}
+        if click:
+            while True:
+                el = (_now_ms(t0_ns) - t_on) / 1000.0
+                ready = el >= timing.click_min_s
+                display.target(t.x, t.y, min(1.0, el / timing.click_min_s), ready)
+                key = display.poll(10)
+                if key == ESC:
+                    raise Aborted()
+                if ready and key in (SPACE, CLICK):
+                    break
+                _check(loop)  # the dot can wait indefinitely; stop if tracking failed
+            t_click = _now_ms(t0_ns)
+            start, stop = timing.click_window_ms(t_on, t_click)
+            rec.update({"t_sample_ms": round(start, 3), "t_sample_end_ms": round(stop, 3), "t_click_ms": round(t_click, 3)})
+        else:
+            t_sample = None
+            total = timing.settle_s + timing.sample_s
+            while True:
+                el = (_now_ms(t0_ns) - t_on) / 1000.0
+                if el >= total:
+                    break
+                sampling = el >= timing.settle_s
+                if sampling and t_sample is None:
+                    t_sample = _now_ms(t0_ns)
+                display.target(t.x, t.y, min(1.0, el / timing.settle_s), sampling)
+                if display.poll(10) == ESC:
+                    raise Aborted()
+            rec["t_sample_ms"] = round(t_sample if t_sample is not None else t_on + timing.settle_s * 1000, 3)
+        rec["t_off_ms"] = round(_now_ms(t0_ns), 3)
+        out.append({**rec, **(tag or {})})
     return out
 
 

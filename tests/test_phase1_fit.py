@@ -153,3 +153,49 @@ def test_head_move_rounds_keep_accuracy_when_posture_shifts():
         err[name] = evaluate_run(val, model, geom)["w3"]["centre"]["median_deg"]
     assert err["head"] < 0.6
     assert err["head"] < 0.6 * err["natural"]
+
+
+def test_click_window_ends_before_the_click():
+    from webcamgaze.run import Timing
+
+    tm = Timing()  # floor 0.6 s, window 0.8 s, gap 0.1 s
+    assert tm.click_window_ms(1000.0, 3000.0) == (2200.0, 2900.0)  # a slow click: the 0.8 s before it
+    assert tm.click_window_ms(1000.0, 2000.0) == (1600.0, 1900.0)  # an early click: never before eyes arrive
+    s, e = tm.click_window_ms(1000.0, 1650.0)
+    assert s == e == 1600.0  # a click inside the floor gives an empty window, not a negative one
+
+
+def test_window_labels_use_sample_end_when_present():
+    from webcamgaze.evaluate import _window_labels
+
+    run = synth_run("calibration", calibration_targets(GEOM)[:3], GEOM, seed=3)
+    full = (_window_labels(run) >= 0).sum()
+    for tg in run.targets:
+        tg["t_sample_end_ms"] = tg["t_sample_ms"] + 400.0  # click 0.4 s into the old 1 s window
+    part = _window_labels(run)
+    t = np.array([f["t_ms"] for f in run.frames])
+    for k, tg in enumerate(run.targets):
+        assert (t[part == k] < tg["t_sample_end_ms"]).all()
+    assert 0 < (part >= 0).sum() < 0.5 * full
+
+
+def test_display_reports_a_mouse_click_once():
+    from webcamgaze.targets import CLICK, ESC, OpenCvDisplay
+
+    class Cv2Stub:
+        EVENT_LBUTTONDOWN = 1
+        keys: list[int] = []
+
+        def waitKey(self, ms):
+            return self.keys.pop(0) if self.keys else -1
+
+    d = OpenCvDisplay(GEOM)
+    d._cv2 = Cv2Stub()
+    assert d.poll() == 255  # nothing pressed
+    d._on_mouse(0, 5, 5, 0, None)  # mouse moved: ignored
+    assert d.poll() == 255
+    d._on_mouse(1, 5, 5, 0, None)
+    assert d.poll() == CLICK and d.poll() == 255  # reported once
+    d._on_mouse(1, 5, 5, 0, None)
+    d._cv2.keys = [ESC]
+    assert d.poll() == ESC  # a key pressed at the same time wins; the click is dropped

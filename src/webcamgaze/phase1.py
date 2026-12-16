@@ -89,17 +89,33 @@ CAL_HEAD_TEXT = [
     "Look at the centre of each dot until it moves on. Turn your head naturally for the edges.",
     "Blink normally.",
 ]
+CLICK_LINES = [
+    "Each dot waits for you: once its ring has closed and you are looking at the centre,",
+    "click the left mouse button (anywhere) or press SPACE. Take your time.",
+]
 
 
-def head_move_text(round_no: int, what: str) -> list[str]:
-    return [
+def cal_text(head_moves: bool, click: bool) -> list[str]:
+    lines = list(CAL_HEAD_TEXT if head_moves else CAL_TEXT)
+    if click:
+        lines[2] = "Look at the centre of each dot. Turn your head naturally for the edges."
+        lines[3:3] = CLICK_LINES
+        lines[0] = lines[0].replace("About 3 minutes.", "About 3 to 4 minutes.").replace("about 1 minute.", "about 1 to 2 minutes.")
+    return lines
+
+
+def head_move_text(round_no: int, what: str, click: bool = False) -> list[str]:
+    lines = [
         f"Head round {round_no} of {len(HEAD_MOVES)}: 9 dots, about 20 seconds.",
         what,
         "Hold your head there for the whole round. Follow the dots with your EYES only.",
     ]
+    if click:
+        lines.append("Click (or press SPACE) when you are looking at each dot.")
+    return lines
 VAL_TEXT = [
     "Accuracy check: 21 new dots, about 45 seconds.",
-    "Same as before: look at the centre of each dot until it moves on.",
+    "Look at the centre of each dot until it moves on. These dots move on by themselves: no clicking.",
 ]
 FLASH_TEXT = [
     "Last step, 6 seconds: the screen will switch between dark and light grey a few times.",
@@ -116,21 +132,23 @@ def calibrate_and_validate(
     log: Callable[[str], None] = print,
     start_timeout_s: float | None = None,
     head_moves: bool = True,
+    click: bool = True,
 ) -> dict:
     """One calibration pass, a fit, then a scored validation pass with the fit live.
 
     With ``head_moves`` the natural 28-dot pass is followed by 4 rounds of 9 dots
-    with the head held turned left, right, up and down.
+    with the head held turned left, right, up and down. With ``click`` each
+    calibration dot waits for a click or Space; the validation dots stay timed.
     """
     loop = session.loop
     assert loop is not None
-    wait_for_start(session.display, loop, CAL_HEAD_TEXT if head_moves else CAL_TEXT, start_timeout_s)
-    shown = show_targets(session.display, loop, calibration_targets(geom), timing, session.t0_ns, {"head": "natural"})
+    wait_for_start(session.display, loop, cal_text(head_moves, click), start_timeout_s)
+    shown = show_targets(session.display, loop, calibration_targets(geom), timing, session.t0_ns, {"head": "natural"}, click=click)
     if head_moves:
         for n, (name, what) in enumerate(HEAD_MOVES, start=1):
-            wait_for_start(session.display, loop, head_move_text(n, what), start_timeout_s)
-            shown += show_targets(session.display, loop, head_move_targets(geom, n, first=len(shown)), timing, session.t0_ns, {"head": name})
-    meta = _meta(geom, timing, session.camera_info, {"head_moves": head_moves}, display=session.display)
+            wait_for_start(session.display, loop, head_move_text(n, what, click), start_timeout_s)
+            shown += show_targets(session.display, loop, head_move_targets(geom, n, first=len(shown)), timing, session.t0_ns, {"head": name}, click=click)
+    meta = _meta(geom, timing, session.camera_info, {"head_moves": head_moves, "click_confirm": click}, display=session.display)
     cal = make_run("calibration", loop, shown, meta)
     cal.save(new_run_folder(runs_dir(), "calibration"))
     session.display.message(["Fitting ..."])
