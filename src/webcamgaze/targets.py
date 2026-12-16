@@ -22,6 +22,19 @@ CALIB_ROWS = (0.05, 0.35, 0.65, 0.95)
 VALID_COLS = (0.10, 0.24, 0.37, 0.50, 0.63, 0.76, 0.90)
 VALID_ROWS = (0.20, 0.50, 0.80)
 
+# Head-move rounds: 9 dots each, shown with the head held turned or tilted, so
+# the fit sees head pose change while gaze stays put. Without them the head
+# follows the eyes during calibration and the model learns head pose as a
+# stand-in for gaze, which breaks when posture shifts by a degree.
+HEAD_MOVE_COLS = (0.19, 0.50, 0.81)
+HEAD_MOVE_ROWS = (0.20, 0.50, 0.80)
+HEAD_MOVES = (
+    ("left", "Turn your head a little to the LEFT, so your nose points at the left third of the screen."),
+    ("right", "Turn your head a little to the RIGHT, so your nose points at the right third of the screen."),
+    ("up", "Tilt your chin UP a little, so your nose points at the top edge of the screen."),
+    ("down", "Tilt your chin DOWN a little, so your nose points at the bottom edge of the screen."),
+)
+
 
 @dataclass(frozen=True)
 class Target:
@@ -30,7 +43,7 @@ class Target:
     y: float
 
 
-def grid(geom: ScreenGeometry, cols, rows, seed: int | None = 7) -> list[Target]:
+def grid(geom: ScreenGeometry, cols, rows, seed: int | None = 7, first: int = 0) -> list[Target]:
     """Grid targets in a shuffled but repeatable order (fixed seed).
 
     A shuffle avoids an order the eyes can anticipate; the fixed seed keeps runs
@@ -40,11 +53,16 @@ def grid(geom: ScreenGeometry, cols, rows, seed: int | None = 7) -> list[Target]
     order = list(range(len(pts)))
     if seed is not None:
         np.random.default_rng(seed).shuffle(order)
-    return [Target(k, *pts[j]) for k, j in enumerate(order)]
+    return [Target(first + k, *pts[j]) for k, j in enumerate(order)]
 
 
 def calibration_targets(geom: ScreenGeometry) -> list[Target]:
     return grid(geom, CALIB_COLS, CALIB_ROWS)
+
+
+def head_move_targets(geom: ScreenGeometry, round_no: int, first: int = 0) -> list[Target]:
+    """The 9 dots of one head-move round, in a different repeatable order per round."""
+    return grid(geom, HEAD_MOVE_COLS, HEAD_MOVE_ROWS, seed=100 + round_no, first=first)
 
 
 def validation_targets(geom: ScreenGeometry) -> list[Target]:

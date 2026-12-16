@@ -32,6 +32,11 @@ def test_calibrate_and_validate_offline(model, frames, tmp_path, monkeypatch):
         res = calibrate_and_validate(s, geom, timing, OneEuroParams(), flash=True, start_timeout_s=20)
     cal, val = res["calibration"], res["validation"]
     assert cal["frames_with_face"] > 28 * 3
+    cal_run = RunData.load(__import__("pathlib").Path(cal["run"]))
+    heads = [t["head"] for t in cal_run.targets]
+    assert len(heads) == 28 + 4 * 9 and heads[:28] == ["natural"] * 28
+    assert [heads[28 + 9 * k] for k in range(4)] == ["left", "right", "up", "down"]
+    assert cal_run.meta["head_moves"] is True
     assert val["w5"]["capture_to_gaze_ms"]["p95"] > 0
     assert len(val["points"]) == 21
     assert "flash" in val  # ran; a still photo cannot show the flash, so it reports why
@@ -56,6 +61,7 @@ def test_parser_has_phase1_commands():
     p = build_parser()
     a = p.parse_args(["phase1", "--camera", "1"])
     assert (a.drift_minutes, a.distance_cm, a.settle, a.sample) == (15.0, 60.0, 1.0, 1.0)
+    assert a.no_head_moves is False and p.parse_args(["calibrate", "--no-head-moves"]).no_head_moves
     for cmd in ("calibrate", "validate", "try"):
         assert p.parse_args([cmd]).cmd == cmd
     assert p.parse_args(["refit", "a", "b", "c"]).validation == ["b", "c"]

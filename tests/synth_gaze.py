@@ -41,10 +41,10 @@ def _eye(lm, idx, lids, iris_ring, cx, cy, width, gx, gy, sign):
 
 
 def face_record(h_deg: float, v_deg: float, rng: np.random.Generator, noise_px: float = 0.3, head_share: float = 0.4,
-                head_noise_deg: float = 0.8) -> np.ndarray:
+                head_noise_deg: float = 0.8, head_offset: tuple[float, float] = (0.0, 0.0)) -> np.ndarray:
     # The head pose itself is noisy, so the model has to read the eyes.
-    yaw = head_share * h_deg + rng.normal(0, head_noise_deg)
-    pitch = head_share * v_deg + rng.normal(0, head_noise_deg)
+    yaw = head_share * h_deg + rng.normal(0, head_noise_deg) + head_offset[0]
+    pitch = head_share * v_deg + rng.normal(0, head_noise_deg) + head_offset[1]
     gx = math.sin(math.radians(h_deg - yaw)) * 2.2  # eye-in-head, scaled to iris travel
     gy = math.sin(math.radians(v_deg - pitch)) * 2.2
     lm = np.zeros((F.NUM_LANDMARKS, 3))
@@ -64,14 +64,17 @@ def face_record(h_deg: float, v_deg: float, rng: np.random.Generator, noise_px: 
     return rec
 
 
-def synth_run(kind, targets, geom, fps=30.0, settle_s=1.0, sample_s=1.0, noise_px=0.3, blink_every=0, bias_deg=(0.0, 0.0), seed=0, gaze_ms=30.0):
+def synth_run(kind, targets, geom, fps=30.0, settle_s=1.0, sample_s=1.0, noise_px=0.3, blink_every=0, bias_deg=(0.0, 0.0), seed=0, gaze_ms=30.0,
+              head_noise_deg=0.8, head_offsets=None):
+    """head_offsets: per target (yaw, pitch) in degrees added to the head pose, e.g. a head-move round."""
     rng = np.random.default_rng(seed)
     frames, raws, tlist = [], [], []
     t = 0.0
     dt = 1000.0 / fps
     idx = 0
-    for tg in targets:
+    for n_t, tg in enumerate(targets):
         h, v = geom.to_deg(tg.x, tg.y)
+        off = head_offsets[n_t] if head_offsets is not None else (0.0, 0.0)
         share = rng.uniform(0.2, 0.6)  # how much of this shift the head takes
         t_on = t
         t_sample = t_on + settle_s * 1000
@@ -83,7 +86,7 @@ def synth_run(kind, targets, geom, fps=30.0, settle_s=1.0, sample_s=1.0, noise_p
             ph, pv = (tlist[-2]["_hv"] if len(tlist) > 1 else (h, v))
             hh = ph + (h - ph) * frac + bias_deg[0]
             vv = pv + (v - pv) * frac + bias_deg[1]
-            rec = face_record(hh, vv, rng, noise_px, head_share=share)
+            rec = face_record(hh, vv, rng, noise_px, head_share=share, head_noise_deg=head_noise_deg, head_offset=off)
             if blink_every and idx % blink_every == 0:
                 lmv = rec[1 : 1 + F.NUM_LANDMARKS * 3].reshape(F.NUM_LANDMARKS, 3)
                 for k in (159, 386, 160, 158, 385, 387):

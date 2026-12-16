@@ -384,7 +384,7 @@ def _calibrate(a, geom, params):
 
     with open_session(_cfg(a), geom, None, None) as s:
         print(_describe_setup(geom, s.camera_info))
-        res = calibrate_and_validate(s, geom, _timing(a), params, flash=not a.no_flash)
+        res = calibrate_and_validate(s, geom, _timing(a), params, flash=not a.no_flash, head_moves=not a.no_head_moves)
         res["setup"] = _describe_setup(geom, s.camera_info)
     return res
 
@@ -539,6 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     c1 = sub.add_parser("calibrate", help="calibrate, then check accuracy (W3, W4, W5)")
     _camera_args(c1)
     _screen_args(c1)
+    c1.add_argument("--no-head-moves", action="store_true", help="skip the 4 head-move rounds after the 28 calibration dots")
     c1.add_argument("--no-flash", action="store_true", help="skip the 6-second screen-flash delay check")
     c1.add_argument("--out")
     c1.set_defaults(func=cmd_calibrate)
@@ -553,6 +554,7 @@ def build_parser() -> argparse.ArgumentParser:
     p1 = sub.add_parser("phase1", help="calibrate, check, wait, check again (W3 to W6)")
     _camera_args(p1)
     _screen_args(p1)
+    p1.add_argument("--no-head-moves", action="store_true", help="skip the 4 head-move rounds after the 28 calibration dots")
     p1.add_argument("--no-flash", action="store_true")
     p1.add_argument("--drift-minutes", type=float, default=15.0, help="wait before the second check (default 15, 0 skips W6)")
     p1.add_argument("--summary", help="where to write the summary JSON")

@@ -11,8 +11,10 @@ Phase 1 decides whether a calibrated webcam is good enough to drive the PC. If W
 
 ## How it works
 
-1. **Calibration (about 1 minute).** 28 dots on a 7 by 4 grid: columns at 3, 19, 35, 50, 65, 81 and 97 % of the width, rows at 5, 35, 65 and 95 % of the height. Each dot shows a shrinking ring for 1 s while your eyes get there, then holds still for 1 s of sampling.
-2. **Fit.** Every tracked frame is turned into 14 features: iris position in each eye, iris height between the eyelids, eye openness, head yaw, pitch and roll, and head position. Six small ridge-regression models map them to gaze angles, and the one with the lowest leave-one-dot-out error is kept. Blinks and glances away are dropped first.
+1. **Calibration (about 3 minutes).** 28 dots on a 7 by 4 grid: columns at 3, 19, 35, 50, 65, 81 and 97 % of the width, rows at 5, 35, 65 and 95 % of the height. Each dot shows a shrinking ring for 1 s while your eyes get there, then holds still for 1 s of sampling. Then four head-move rounds of 9 dots (columns 19, 50 and 81 %, rows 20, 50 and 80 %) with the head held turned left, turned right, tilted up and tilted down, eyes following the dots. `--no-head-moves` skips them.
+2. **Fit.** Every tracked frame is turned into 14 features: iris position in each eye, iris height between the eyelids, eye openness, head yaw, pitch and roll, and head position. Four small ridge-regression models map them to gaze angles, and the one with the lowest leave-one-dot-out error is kept. Blinks and glances away are dropped first. Head position is not used: it never repeats between sessions.
+
+   Why the head-move rounds: during the 28 dots the head turns a little toward each dot, so head pose moves together with gaze and the fit can use it as a stand-in for where you look. In the Dec 15 lit runs, a 1° change in head pitch between calibration and the check then moved every estimate about 5° down. Holding the head turned while the eyes do the work separates the two.
 3. **Accuracy check (about 1 minute).** 21 different dots on a 7 by 3 grid, with the calibration running live and smoothed by a One Euro filter. This gives W3, W4 and W5. A 6-second screen switch between dark and light grey (under once a second) then times how long the camera takes to see a change, which W5's timing cannot include.
 4. **Drift (`phase1` only).** You use the PC normally for 15 minutes, then a second check on the same 21 dots gives W6.
 

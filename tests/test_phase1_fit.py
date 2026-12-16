@@ -127,3 +127,29 @@ def test_head_position_models_are_not_chosen_but_still_load():
     old = replace(model, candidate=RETIRED_CANDIDATES[0].name)
     d = old.to_dict()
     assert GazeModel.from_dict(d)._cand().name == "quad+pos"
+
+
+def test_head_move_rounds_keep_accuracy_when_posture_shifts():
+    """With the head following the eyes, a 2.5-degree change in head pitch after
+    calibration throws a natural-only fit off; the head-move rounds fix that."""
+    from webcamgaze.targets import HEAD_MOVES, head_move_targets
+
+    geom = build_geometry((3440, 1440), None, 60.0)
+    offsets = {"left": (-8, 0), "right": (8, 0), "up": (0, 6), "down": (0, -6)}
+    natural = calibration_targets(geom)
+    targets, offs = list(natural), [(0.0, 0.0)] * len(natural)
+    for n, (name, _) in enumerate(HEAD_MOVES, start=1):
+        t = head_move_targets(geom, n, first=len(targets))
+        targets += t
+        offs += [offsets[name]] * len(t)
+    assert [t.i for t in targets] == list(range(len(targets)))
+    cal_nat = synth_run("calibration", natural, geom, seed=1, head_noise_deg=0.2)
+    cal_head = synth_run("calibration", targets, geom, seed=1, head_noise_deg=0.2, head_offsets=offs)
+    vt = validation_targets(geom)
+    val = synth_run("validation", vt, geom, seed=2, head_noise_deg=0.2, head_offsets=[(0.0, 2.5)] * len(vt))
+    err = {}
+    for name, cal in (("natural", cal_nat), ("head", cal_head)):
+        model, _ = fit_from_run(cal, geom)
+        err[name] = evaluate_run(val, model, geom)["w3"]["centre"]["median_deg"]
+    assert err["head"] < 0.6
+    assert err["head"] < 0.6 * err["natural"]

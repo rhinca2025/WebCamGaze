@@ -250,8 +250,12 @@ def show_targets(
     targets: list[Target],
     timing: Timing,
     t0_ns: int,
+    tag: dict | None = None,
 ) -> list[dict]:
-    """Show each target in turn and return when each appeared, sampled and ended."""
+    """Show each target in turn and return when each appeared, sampled and ended.
+
+    ``tag`` is copied into every target record (the head-move round, say).
+    """
     out = []
     loop.recording.set()
     display.fill(40)
@@ -277,7 +281,7 @@ def show_targets(
         t_off = _now_ms(t0_ns)
         out.append({"i": t.i, "x": t.x, "y": t.y, "t_on_ms": round(t_on, 3),
                     "t_sample_ms": round(t_sample if t_sample is not None else t_on + timing.settle_s * 1000, 3),
-                    "t_off_ms": round(t_off, 3)})  # fmt: skip
+                    "t_off_ms": round(t_off, 3), **(tag or {})})  # fmt: skip
     return out
 
 

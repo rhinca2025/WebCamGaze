@@ -38,7 +38,7 @@ See [docs/phase1.md](docs/phase1.md). In short, from the same folder:
 .venv\Scripts\python -m webcamgaze phase1 --camera 0
 ```
 
-It shows 28 calibration dots, then 21 check dots, waits 15 minutes while you use the PC, checks again, and prints a summary to send back.
+It shows 28 calibration dots and four rounds of 9 with your head held turned, then 21 check dots, waits 15 minutes while you use the PC, checks again, and prints a summary to send back.
 
 ## How it works
 

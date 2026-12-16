@@ -20,7 +20,7 @@ from webcamgaze.gazemodel import GazeModel
 from webcamgaze.paths import data_home
 from webcamgaze.run import GazeEstimator, LiveSession, RunData, Timing, flash_test, make_run, new_run_folder, show_targets, wait_for_start
 from webcamgaze.screen import ScreenGeometry, windows_scale_percent
-from webcamgaze.targets import Aborted, Display, OpenCvDisplay, calibration_targets, validation_targets
+from webcamgaze.targets import HEAD_MOVES, Aborted, Display, OpenCvDisplay, calibration_targets, head_move_targets, validation_targets
 
 CALIBRATION_FILE = "calibration.json"
 
@@ -83,6 +83,20 @@ CAL_TEXT = [
     "Look at the centre of each dot until it moves on. Turn your head naturally for the edges.",
     "Blink normally.",
 ]
+CAL_HEAD_TEXT = [
+    "Calibration: 28 dots, then 4 short rounds of 9 dots with your head held turned. About 3 minutes.",
+    "Sit as you normally do, about 60 cm from the screen.",
+    "Look at the centre of each dot until it moves on. Turn your head naturally for the edges.",
+    "Blink normally.",
+]
+
+
+def head_move_text(round_no: int, what: str) -> list[str]:
+    return [
+        f"Head round {round_no} of {len(HEAD_MOVES)}: 9 dots, about 20 seconds.",
+        what,
+        "Hold your head there for the whole round. Follow the dots with your EYES only.",
+    ]
 VAL_TEXT = [
     "Accuracy check: 21 new dots, about 45 seconds.",
     "Same as before: look at the centre of each dot until it moves on.",
@@ -101,13 +115,23 @@ def calibrate_and_validate(
     flash: bool = True,
     log: Callable[[str], None] = print,
     start_timeout_s: float | None = None,
+    head_moves: bool = True,
 ) -> dict:
-    """One calibration pass, a fit, then a scored validation pass with the fit live."""
+    """One calibration pass, a fit, then a scored validation pass with the fit live.
+
+    With ``head_moves`` the natural 28-dot pass is followed by 4 rounds of 9 dots
+    with the head held turned left, right, up and down.
+    """
     loop = session.loop
     assert loop is not None
-    wait_for_start(session.display, loop, CAL_TEXT, start_timeout_s)
-    shown = show_targets(session.display, loop, calibration_targets(geom), timing, session.t0_ns)
-    cal = make_run("calibration", loop, shown, _meta(geom, timing, session.camera_info, display=session.display))
+    wait_for_start(session.display, loop, CAL_HEAD_TEXT if head_moves else CAL_TEXT, start_timeout_s)
+    shown = show_targets(session.display, loop, calibration_targets(geom), timing, session.t0_ns, {"head": "natural"})
+    if head_moves:
+        for n, (name, what) in enumerate(HEAD_MOVES, start=1):
+            wait_for_start(session.display, loop, head_move_text(n, what), start_timeout_s)
+            shown += show_targets(session.display, loop, head_move_targets(geom, n, first=len(shown)), timing, session.t0_ns, {"head": name})
+    meta = _meta(geom, timing, session.camera_info, {"head_moves": head_moves}, display=session.display)
+    cal = make_run("calibration", loop, shown, meta)
     cal.save(new_run_folder(runs_dir(), "calibration"))
     session.display.message(["Fitting ..."])
     session.display.poll(1)
