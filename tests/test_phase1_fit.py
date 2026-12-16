@@ -111,3 +111,19 @@ def test_drift_gate():
     d = drift(before, after, 15)
     assert not d["pass"] and math.isclose(d["growth_deg"], 1.2)
     assert drift(before, before, 15)["pass"]
+
+
+def test_head_position_models_are_not_chosen_but_still_load():
+    from dataclasses import replace
+
+    from webcamgaze.gazemodel import CANDIDATES, RETIRED_CANDIDATES
+
+    assert not any({"tx", "ty", "tz"} & set(c.quad + c.lin) for c in CANDIDATES)
+    cal = synth_run("calibration", calibration_targets(GEOM), GEOM, noise_px=0.2, seed=1)
+    model, rep = fit_from_run(cal, GEOM)
+    assert model.candidate in {c.name for c in CANDIDATES}
+    assert not any(k.startswith(c.name + "@") for c in RETIRED_CANDIDATES for k in model.info.get("cv_scores", {}))
+    # A calibration saved before the change (a retired model) still loads and predicts.
+    old = replace(model, candidate=RETIRED_CANDIDATES[0].name)
+    d = old.to_dict()
+    assert GazeModel.from_dict(d)._cand().name == "quad+pos"

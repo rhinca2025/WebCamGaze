@@ -60,9 +60,15 @@ class Candidate:
 CANDIDATES = (
     Candidate("lin", (), ("eh", "ev", "elid", "yaw", "pitch", "roll")),
     Candidate("quad", ("eh", "ev", "elid"), ("yaw", "pitch", "roll")),
-    Candidate("quad+pos", ("eh", "ev", "elid"), ("yaw", "pitch", "roll", "tx", "ty", "tz")),
     Candidate("quad-joint", ("eh", "ev", "elid", "yaw", "pitch"), ("roll",)),
     Candidate("per-eye", (), ("u_r", "v_r", "lid_r", "u_l", "v_l", "lid_l", "yaw", "pitch", "roll")),
+)
+# Models that also use where the head sits (tx, ty, tz). They win the
+# cross-validation when the user holds still, but the head never sits in the
+# same place twice: in both first real runs they went from about 2-4 deg to
+# 23-38 deg after a 15-minute break. Kept only so older calibration files load.
+RETIRED_CANDIDATES = (
+    Candidate("quad+pos", ("eh", "ev", "elid"), ("yaw", "pitch", "roll", "tx", "ty", "tz")),
     Candidate("quad+per-eye+pos", ("eh", "ev", "elid"), ("u_r", "u_l", "yaw", "pitch", "roll", "tx", "ty", "tz")),
 )
 ALPHAS = (1e-4, 1e-3, 1e-2, 1e-1, 1.0)
@@ -124,7 +130,7 @@ class GazeModel:
     info: dict = field(default_factory=dict)
 
     def _cand(self) -> Candidate:
-        return next(c for c in CANDIDATES if c.name == self.candidate)
+        return next(c for c in CANDIDATES + RETIRED_CANDIDATES if c.name == self.candidate)
 
     def predict(self, x: np.ndarray) -> np.ndarray:
         """Feature rows (n, len(GAZE_FEATURES)) to (n, 2) gaze angles in degrees."""
