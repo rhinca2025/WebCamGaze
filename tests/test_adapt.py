@@ -57,3 +57,12 @@ def test_saved_offset_round_trips(tmp_path):
     b = ClickAdapter.load_offset(tmp_path / "o.json")
     assert b is not None and np.allclose(b.offset, [1.0, -2.0]) and b.accepted == 1
     assert ClickAdapter.load_offset(tmp_path / "missing.json") is None
+
+
+def test_blas_threads_are_capped_unless_set():
+    import os
+
+    import webcamgaze
+
+    assert 1 <= webcamgaze.BLAS_THREADS_DEFAULT <= 4
+    assert os.environ.get("OPENBLAS_NUM_THREADS")

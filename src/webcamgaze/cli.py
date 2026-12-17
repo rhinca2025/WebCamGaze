@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -624,7 +625,7 @@ def cmd_refit(a) -> int:
     print(f"Fitted and scored in {time.perf_counter() - t0:.1f} s")
     c = r["calibration"]
     parts = [c.get("seconds", {})] + ([c["camera2"].get("seconds", {})] if c.get("camera2") else [])
-    print(f"  loading {c.get('load_s')} s; " + "; ".join(f"camera {k + 1}: features {p.get('features')} s, fit {p.get('fit')} s"
+    print(f"  BLAS threads {os.environ.get('OPENBLAS_NUM_THREADS')} of {os.cpu_count()} processors; loading {c.get('load_s')} s; " + "; ".join(f"camera {k + 1}: features {p.get('features')} s, fit {p.get('fit')} s"
                                                        for k, p in enumerate(parts)))  # fmt: skip
     print(f"Calibration: model {c['model']} alpha {c['alpha']:g}, cross-validated {c['cv_median_deg']} deg, frames {c['frames_used']}")
     if c.get("camera2"):
