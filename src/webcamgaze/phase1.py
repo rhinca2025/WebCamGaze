@@ -25,6 +25,51 @@ from webcamgaze.targets import HEAD_MOVES, Aborted, Display, OpenCvDisplay, cali
 CALIBRATION_FILE = "calibration.json"
 
 
+def fit_while_showing(display: Display, work: Callable, log: Callable[[str], None] = print, watchdog_s: float = 120.0):
+    """Run ``work`` (a fit) on its own thread while the window keeps answering and counts the seconds.
+
+    A two-camera fit at 30 fps stayed on "Fitting ..." for over 10 minutes on Ron's PC
+    (2026-12-17) with no clue where it stood. Now the window stays live, Esc stops the
+    run, and if fitting takes longer than ``watchdog_s`` the console gets a stack dump
+    of every thread, so the place it is stuck can be read.
+    """
+    import faulthandler
+    import threading
+
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["ok"] = work()
+        except BaseException as e:  # handed back to the caller below
+            box["err"] = e
+
+    start = time.perf_counter()
+    try:
+        faulthandler.dump_traceback_later(watchdog_s, exit=False)
+        armed = True
+    except (ValueError, OSError, RuntimeError):  # no usable stderr (tests, pythonw)
+        armed = False
+    t = threading.Thread(target=run, name="fit", daemon=True)
+    t.start()
+    try:
+        shown = -1
+        while t.is_alive():
+            secs = int(time.perf_counter() - start)
+            if secs != shown:
+                display.message([f"Fitting ... {secs} s"])
+                shown = secs
+            if display.poll(100) == 27:
+                raise Aborted()
+    finally:
+        if armed:
+            faulthandler.cancel_dump_traceback_later()
+    log(f"Fitting took {time.perf_counter() - start:.1f} s")
+    if "err" in box:
+        raise box["err"]
+    return box["ok"]
+
+
 def runs_dir() -> Path:
     d = data_home() / "calibrations"
     d.mkdir(parents=True, exist_ok=True)
@@ -184,6 +229,7 @@ def calibrate_and_validate(
     meta = _meta(geom, timing, session.camera_info, {"head_moves": head_moves, "click_confirm": click}, display=session.display)
     cal = make_run("calibration", loop, shown, meta, second_camera_info=session.camera2_info)
     cal.save(new_run_folder(runs_dir(), "calibration"))
+    loop.stop()  # free the processor for fitting; new_loop() starts tracking again for the check
     session.display.message(["Fitting ..."])
     session.display.poll(1)
     rect = getattr(session.display, "rect", None)
@@ -191,14 +237,14 @@ def calibrate_and_validate(
         log(f"Warning: the window is {rect[2]}x{rect[3]}, not {geom.width_px}x{geom.height_px}; dots were scaled. "
             "Check Windows display scaling, or pass --screen-px.")  # fmt: skip
     if cal.second is not None:
-        (model, model2), weights, reports = fit_dual(cal, geom)
+        (model, model2), weights, reports = fit_while_showing(session.display, lambda: fit_dual(cal, geom), log)
         fit_report = {**reports["camera1"], "camera2": reports["camera2"], "weights": weights}
         log(f"Calibration fitted: camera 1 model {model.candidate} ({model.info['cv_median_deg']} deg), camera 2 model "
             f"{model2.candidate} ({model2.info['cv_median_deg']} deg), weights {weights[0]:.2f}/{weights[1]:.2f}")  # fmt: skip
         active = save_active(model, geom, session.camera_info, params, cal.folder, second=(model2, session.camera2_info or {}, weights))
         est = DualEstimator((model, model2), weights, geom, params)
     else:
-        model, fit_report = fit_from_run(cal, geom)
+        model, fit_report = fit_while_showing(session.display, lambda: fit_from_run(cal, geom), log)
         log(f"Calibration fitted: model {model.candidate}, cross-validated median error {model.info['cv_median_deg']} deg")
         active = save_active(model, geom, session.camera_info, params, cal.folder)
         est = GazeEstimator(model, geom, params)

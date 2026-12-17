@@ -604,7 +604,9 @@ def cmd_refit(a) -> int:
     from webcamgaze.phase1 import refit
 
     params = OneEuroParams(a.min_cutoff, a.beta)
+    t0 = time.perf_counter()
     r = refit(Path(a.calibration), [Path(v) for v in a.validation], None, params)
+    print(f"Fitted and scored in {time.perf_counter() - t0:.1f} s")
     c = r["calibration"]
     print(f"Calibration: model {c['model']} alpha {c['alpha']:g}, cross-validated {c['cv_median_deg']} deg, frames {c['frames_used']}")
     if c.get("camera2"):

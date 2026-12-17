@@ -246,3 +246,48 @@ def test_blink_hold_covers_the_frames_after_a_blink():
     h(True, 2.0)
     h.reset()
     assert h(False, 2.01) is False
+
+
+def test_fast_cross_validation_matches_refitting_each_fold():
+    import math
+
+    import numpy as np
+
+    from webcamgaze import gazemodel as gm
+
+    rng = np.random.default_rng(3)
+    n, groups = 600, np.repeat(np.arange(20), 30)
+    b = rng.normal(size=(n, len(gm.BASE_VARS))) * rng.uniform(0.5, 3, len(gm.BASE_VARS)) + rng.normal(size=len(gm.BASE_VARS))
+    y = np.column_stack([b[:, 0] * 8 + b[:, 3] * 2, b[:, 1] * 5]) + rng.normal(scale=0.5, size=(n, 2))
+    cand = gm.CANDIDATES[1]
+
+    def slow(alpha):
+        errs = []
+        for g in np.unique(groups):
+            test = groups == g
+            p = gm._fit(b[~test], y[~test], cand, alpha)
+            errs.append(gm.angular_errors(gm._predict(b[test], *p[:2], cand, *p[2:]), y[test]))
+        return float(np.median(np.concatenate(errs)))
+
+    fast = gm.cross_validate_alphas(b, y, groups, cand, gm.ALPHAS, 60.0)
+    for alpha, f in zip(gm.ALPHAS, fast):
+        assert math.isclose(f, slow(alpha), rel_tol=0.05), (alpha, f, slow(alpha))
+
+
+def test_fit_runs_on_its_own_thread_while_the_window_counts():
+    import time
+
+    import pytest
+
+    from webcamgaze.phase1 import fit_while_showing
+    from webcamgaze.targets import NullDisplay
+
+    d, logs = NullDisplay(), []
+    assert fit_while_showing(d, lambda: (time.sleep(1.2), 42)[1], logs.append) == 42
+    assert d.calls.count("message") >= 2 and logs[0].startswith("Fitting took")
+
+    def boom():
+        raise ValueError("bad fit")
+
+    with pytest.raises(ValueError, match="bad fit"):
+        fit_while_showing(NullDisplay(), boom, logs.append)

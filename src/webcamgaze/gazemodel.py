@@ -235,17 +235,45 @@ def _predict(b, mean, std, cand, am, coef, ym) -> np.ndarray:
     return (a - am) @ coef + ym
 
 
+def cross_validate_alphas(b: np.ndarray, y: np.ndarray, groups: np.ndarray, cand: Candidate, alphas, distance_cm: float) -> list[float]:
+    """Median leave-one-target-out angular error in degrees, for each ridge strength in ``alphas``.
+
+    The design matrix is built once, standardized over all frames, and each fold's
+    ridge system comes from the full sums minus the held-out target's, so a fold
+    costs one small solve instead of a pass over every frame. The final model
+    (``_fit``) is still standardized on its own training frames.
+    """
+    mean, std = _standardize(b)
+    a = design((b - mean) / std, cand)
+    k = a.shape[1]
+    labels = np.unique(groups)
+    gram, col_sum, cross, y_sum, count = a.T @ a, a.sum(axis=0), a.T @ y, y.sum(axis=0), len(a)
+    parts = {}
+    for g in labels:
+        m = groups == g
+        ag, yg = a[m], y[m]
+        parts[g] = (m, ag.T @ ag, ag.sum(axis=0), ag.T @ yg, yg.sum(axis=0), int(m.sum()))
+    errs: list[list[np.ndarray]] = [[] for _ in alphas]
+    eye = np.eye(k)
+    for g in labels:
+        m, g_gram, g_sum, g_cross, g_ysum, n_g = parts[g]
+        n_t = count - n_g
+        if n_t < 10:
+            continue
+        am = (col_sum - g_sum) / n_t
+        ym = (y_sum - g_ysum) / n_t
+        centred = (gram - g_gram) - n_t * np.outer(am, am)
+        rhs = (cross - g_cross) - n_t * np.outer(am, ym)
+        test = a[m] - am
+        for j, alpha in enumerate(alphas):
+            coef = np.linalg.solve(centred + alpha * n_t * eye, rhs)
+            errs[j].append(angular_errors(test @ coef + ym, y[m], distance_cm))
+    return [float(np.median(np.concatenate(e))) if e else math.inf for e in errs]
+
+
 def cross_validate(b: np.ndarray, y: np.ndarray, groups: np.ndarray, cand: Candidate, alpha: float, distance_cm: float) -> float:
     """Median leave-one-target-out angular error in degrees."""
-    errs = []
-    for g in np.unique(groups):
-        test = groups == g
-        train = ~test
-        if train.sum() < 10:
-            continue
-        p = _fit(b[train], y[train], cand, alpha)
-        errs.append(angular_errors(_predict(b[test], *p[:2], cand, *p[2:]), y[test], distance_cm))
-    return float(np.median(np.concatenate(errs))) if errs else math.inf
+    return cross_validate_alphas(b, y, groups, cand, (alpha,), distance_cm)[0]
 
 
 def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: float = 60.0) -> GazeModel:
@@ -264,8 +292,7 @@ def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: flo
     for cand in CANDIDATES:
         if cand.mesh and not has_mesh:
             continue
-        for alpha in ALPHAS:
-            e = cross_validate(b, y, groups, cand, alpha, distance_cm)
+        for alpha, e in zip(ALPHAS, cross_validate_alphas(b, y, groups, cand, ALPHAS, distance_cm)):
             scores[f"{cand.name}@{alpha:g}"] = round(e, 3)
             if best is None or e < best[0]:
                 best = (e, cand, alpha)
