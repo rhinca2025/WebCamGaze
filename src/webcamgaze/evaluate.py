@@ -124,6 +124,16 @@ def _jitter(hv: np.ndarray) -> float:
 
 def evaluate_run(run: RunData, model: GazeModel, geom: ScreenGeometry, params: OneEuroParams | None = None) -> dict:
     raw, filt, valid = predict_run(run, model, params)
+    out = score_gaze(run, geom, raw, filt, valid)
+    out["w5"] = latency(run)
+    out["w5"]["dot_arrival_ms"] = dot_arrival(run, geom, filt, valid)
+    if run.meta.get("flash"):
+        out["flash"] = flash_latency(run)
+    return out
+
+
+def score_gaze(run: RunData, geom: ScreenGeometry, raw: np.ndarray, filt: np.ndarray, valid: np.ndarray) -> dict:
+    """W3 and W4 from per-frame gaze in degrees, whatever produced it."""
     lab = _window_labels(run)
     angles = target_angles(run, geom)
     ppd = geom.px_per_deg_centre()
@@ -186,10 +196,83 @@ def evaluate_run(run: RunData, model: GazeModel, geom: ScreenGeometry, params: O
         "worst_rms_deg": _r(max(jitters)) if jitters else None,
         "limit_deg": W4_JITTER_DEG,
     }
-    out = {"w3": w3, "w4": w4, "w5": latency(run), "points": points, "px_per_deg_centre": _r(ppd, 1)}
-    if run.meta.get("flash"):
-        out["flash"] = flash_latency(run)
+    return {"w3": w3, "w4": w4, "points": points, "px_per_deg_centre": _r(ppd, 1)}
+
+
+def dot_arrival(run: RunData, geom: ScreenGeometry, hv: np.ndarray, valid: np.ndarray, within_deg: float = 5.0) -> dict:
+    """Time from a dot appearing to the gaze point first coming within ``within_deg`` of it.
+
+    Includes your own eye's reaction (a saccade usually starts 150 to 250 ms after
+    a dot appears), so it is not the tracker's delay; it compares sources fairly.
+    Dots where the gaze was already near (consecutive dots close together) are skipped.
+    """
+    t = np.array([f["t_ms"] for f in run.frames], dtype=np.float64)
+    angles = target_angles(run, geom)
+    out = []
+    for k, tg in enumerate(run.targets):
+        m = valid & (t >= tg["t_on_ms"]) & (t < tg["t_off_ms"])
+        idx = np.flatnonzero(m)
+        if len(idx) < 3:
+            continue
+        e = angular_errors(hv[idx], np.repeat(angles[k][None, :], len(idx), 0), geom.distance_cm)
+        if e[0] <= within_deg:
+            continue
+        hit = np.flatnonzero(e <= within_deg)
+        if len(hit):
+            out.append(t[idx[hit[0]]] - tg["t_on_ms"])
+    if not out:
+        return {"dots": 0}
+    a = np.array(out)
+    return {"dots": len(a), "within_deg": within_deg, "p50": _r(np.median(a)), "p95": _r(np.percentile(a, 95))}
+
+
+def evaluate_beam_run(run: RunData, geom: ScreenGeometry, min_conf: int = 2, params: OneEuroParams | None = None) -> dict:
+    """W3 and W4 on Beam's gaze point as Beam gives it, plus Beam's timing in place of W5.
+
+    ``with_one_euro`` repeats W3 and W4 after our own smoothing filter, which the
+    UI could add on top of Beam.
+    """
+    from webcamgaze.beam import frame_gaze
+
+    hv, ok = frame_gaze(run.frames, geom, min_conf)
+    out = score_gaze(run, geom, hv, hv, ok)
+    filt = np.full_like(hv, np.nan)
+    f = OneEuro2D(params)
+    for i in np.flatnonzero(ok):
+        filt[i] = f(hv[i, 0], hv[i, 1], run.frames[i]["t_ms"] / 1000.0)
+    smoothed = score_gaze(run, geom, hv, filt, ok)
+    out["with_one_euro"] = {
+        "centre_median_deg": smoothed["w3"]["centre"]["median_deg"],
+        "outer_median_deg": smoothed["w3"]["outer"]["median_deg"],
+        "jitter_deg": smoothed["w4"]["median_rms_deg"],
+    }
+    out["w5"] = beam_timing(run)
+    out["w5"]["dot_arrival_ms"] = dot_arrival(run, geom, hv, ok)
+    conf = np.array([f.get("conf", 0) for f in run.frames])
+    out["confidence"] = {name: int((conf == v).sum()) for name, v in (("lost", 0), ("low", 1), ("medium", 2), ("high", 3))}
+    out["min_confidence"] = min_conf
     return out
+
+
+def beam_timing(run: RunData) -> dict:
+    """Beam's update rate and how evenly its samples arrive. W5 itself can't be measured."""
+    t = np.array([f["t_ms"] for f in run.frames], dtype=np.float64)
+    b = np.array([f["beam_s"] for f in run.frames], dtype=np.float64) * 1000.0
+    note = "not measured: Beam does not say when the camera frame behind a sample was taken"
+    if len(t) < 3:
+        return {"pass": None, "note": note, "samples": len(t)}
+    step = np.diff(b)
+    step = step[step > 0]
+    lag = t - b
+    lag -= lag.min()  # delivery delay relative to the fastest sample, not absolute
+    return {
+        "pass": None,
+        "note": note,
+        "samples": len(t),
+        "beam_hz": _r(1000.0 / np.median(step), 1) if len(step) else None,
+        "beam_interval_ms": {"p50": _r(np.median(step)), "p95": _r(np.percentile(step, 95))} if len(step) else None,
+        "delivery_spread_ms": {"p50": _r(np.median(lag)), "p95": _r(np.percentile(lag, 95))},
+    }
 
 
 def latency(run: RunData) -> dict:

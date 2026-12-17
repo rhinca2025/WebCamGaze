@@ -99,6 +99,7 @@ class OpenCvDisplay:
         self._cv2 = None
         self.rect: list[int] | None = None  # where the window really landed, for the run record
         self._clicked = False
+        self.rec_mark: str | None = None  # e.g. "REC Beam": red dot and label top-left while gaze is recorded
 
     def open(self) -> None:
         import cv2
@@ -120,6 +121,10 @@ class OpenCvDisplay:
             self.rect = None
 
     def _show(self) -> None:
+        if self.rec_mark:
+            cv2 = self._cv2
+            cv2.circle(self.canvas, (28, 28), 10, (0, 0, 255), -1, cv2.LINE_AA)
+            cv2.putText(self.canvas, self.rec_mark, (46, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)
         self._cv2.imshow(self.NAME, self.canvas)
 
     def _text(self, lines: list[str], y0: int | None = None, colour=(230, 230, 230)) -> None:
@@ -189,6 +194,8 @@ class NullDisplay:
 
     def __init__(self, *_a, **_k) -> None:
         self.calls: list[str] = []
+        self.rect: list[int] | None = None
+        self.rec_mark: str | None = None
 
     def open(self) -> None:
         self.calls.append("open")

@@ -229,3 +229,93 @@ def refit(cal_folder: Path, val_folders: list[Path], geom: ScreenGeometry | None
     if len(results) >= 2:
         out["w6"] = drift(results[0], results[-1], minutes=float("nan"))
     return out
+
+
+# ---------------------------------------------------------------- Beam Eye Tracker
+
+BEAM_STATUS = ("Beam is tracking you. Press SPACE to agree and start, Esc to stop (nothing is kept).",
+               "Waiting for Beam to track you ... Is the Beam app open, with tracking on? (Esc to stop)")  # fmt: skip
+
+
+def beam_text(folder: Path) -> list[str]:
+    return [
+        "Beam accuracy check: 21 dots, about 45 seconds. Gaze comes from Beam Eye Tracker by Eyeware.",
+        "Keep the Beam app open and calibrated. Look at the centre of each dot until it moves on: no clicking.",
+        f"Recorded on this PC only, in {folder}: Beam's gaze point and confidence per sample, no images.",
+        "A red REC mark shows while it records. Nothing is sent anywhere. Delete the folder to remove it.",
+        "Beam is not a medical device.",
+    ]
+
+
+def beam_validate(display: Display, api, sdk, geom: ScreenGeometry, timing: Timing, min_conf: int = 2, start_timeout_s: float | None = None) -> tuple[RunData, dict]:
+    """One timed 21-dot pass scored on Beam's gaze point (W3, W4; Beam timing in place of W5).
+
+    Recording starts only after Space on a screen that says what is kept; Esc
+    before or during the pass keeps nothing.
+    """
+    from webcamgaze.beam import BeamLoop, sdk_version
+    from webcamgaze.evaluate import evaluate_beam_run
+
+    rect = tuple(display.rect) if getattr(display, "rect", None) else (0, 0, geom.width_px, geom.height_px)
+    t0 = time.perf_counter_ns()
+    loop = BeamLoop(api, sdk, t0, rect, (geom.width_px, geom.height_px), min_conf)
+    loop.start()
+    try:
+        wait_for_start(display, loop, beam_text(runs_dir()), start_timeout_s, BEAM_STATUS)
+        display.rec_mark = "REC Beam"
+        shown = show_targets(display, loop, validation_targets(geom), timing, t0)
+    finally:
+        display.rec_mark = None
+        loop.stop()
+    source = {"source": "beam", "sdk_version": sdk_version(api), "samples_received": loop.received}
+    meta = _meta(geom, timing, source, {"source": "beam", "min_confidence": min_conf, "beam_rect": list(rect)}, display=display)
+    run = make_run("validation", loop, shown, meta)
+    run.save(new_run_folder(runs_dir(), "beam-validation"))
+    return run, evaluate_beam_run(run, geom, min_conf)
+
+
+def beam_live(display: Display, api, sdk, geom: ScreenGeometry, seconds: float | None = None) -> dict:
+    """Full-screen view of Beam's gaze point. Nothing is recorded."""
+    from webcamgaze.beam import BeamLoop
+
+    rect = tuple(display.rect) if getattr(display, "rect", None) else (0, 0, geom.width_px, geom.height_px)
+    loop = BeamLoop(api, sdk, time.perf_counter_ns(), rect, (geom.width_px, geom.height_px), min_conf=1)
+    loop.start()
+    n = 0
+    start = time.perf_counter()
+    try:
+        while seconds is None or time.perf_counter() - start < seconds:
+            if loop.error:
+                raise RuntimeError(f"Beam stopped: {loop.error}")
+            rec = loop.latest
+            pts, line = [], "Waiting for Beam to track you ... (Esc to stop)"
+            if rec is not None and rec.gaze is not None:
+                pts = [(rec.gaze[0], rec.gaze[1], (60, 60, 235), 18), (rec.gaze[0], rec.gaze[1], (200, 200, 200), 115)]
+                line = f"Red dot: Beam's gaze point (confidence {rec.conf} of 3). Circle: 3 degrees. Esc to stop."
+            display.dot(pts, [line])
+            n += 1
+            if display.poll(15) == 27:
+                break
+    finally:
+        loop.stop()
+    return {"frames_drawn": n, "samples_received": loop.received}
+
+
+def beam_check(api, sdk, geom: ScreenGeometry, seconds: float = 5.0) -> dict:
+    """Connect and listen for a few seconds, without a window and without recording."""
+    from webcamgaze.beam import BeamLoop, sdk_version
+
+    loop = BeamLoop(api, sdk, time.perf_counter_ns(), (0, 0, geom.width_px, geom.height_px), (geom.width_px, geom.height_px), min_conf=1)
+    loop.start()
+    time.sleep(seconds)
+    loop.stop()
+    last = loop.latest
+    return {
+        "sdk_version": sdk_version(api),
+        "seconds": seconds,
+        "samples": loop.received,
+        "samples_per_s": round(loop.received / seconds, 1),
+        "last_confidence": None if last is None else last.conf,
+        "last_point_px": None if last is None or last.bounded is None else [round(v) for v in last.bounded],
+        "error": loop.error,
+    }

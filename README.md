@@ -7,7 +7,7 @@ The project follows a phased plan. Each phase ends when its gates pass.
 | Phase | Gates | Status |
 |---|---|---|
 | 0. Capture, benchmark, record and replay | W1: Face Landmarker at 30 fps or more on CPU. W2: a 10-minute session replays identically. | Passed on the target PC (14 Dec 2026) |
-| 1. Per-user calibration | W3 accuracy, W4 jitter, W5 latency, W6 drift | Code in this repo, waiting on a Windows run |
+| 1. Per-user calibration | W3 accuracy, W4 jitter, W5 latency, W6 drift | Webcam stopped at the gate (Dec 2026); now testing Beam Eye Tracker as the gaze source, see [docs/beam.md](docs/beam.md) |
 | 2. Control layer (modes, dwell, zoom-click) | W7 to W10 | Not started |
 | 3. Head pose and glasses, appearance model | W11, W12 | Not started |
 | 4. Windows integration | G1 to G13 | Not started |
@@ -40,6 +40,10 @@ See [docs/phase1.md](docs/phase1.md). In short, from the same folder:
 
 It shows 28 calibration dots and four rounds of 9 with your head held turned, then 21 check dots, waits 15 minutes while you use the PC, checks again, and prints a summary to send back.
 
+## Beam Eye Tracker (optional)
+
+Our own webcam calibration didn't hold 3° once the head settled differently, so the plan's fallback is a commercial gaze source behind the same interface. `wcg beam` scores Beam Eye Tracker's gaze point on the same check dots. Beam and its SDK are Eyeware's proprietary software, installed by each user under Eyeware's licence and not included here; Beam is not a medical device. See [docs/beam.md](docs/beam.md).
+
 ## How it works
 
 * `camera.py` reads the webcam on its own thread, so tracking never waits on the camera.
@@ -47,6 +51,7 @@ It shows 28 calibration dots and four rounds of 9 with your head held turned, th
 * `features.py` and `packet.py` turn each frame into a gaze packet: head yaw, pitch and roll, eye aspect ratio per eye, and iris position in pixels and within each eye.
 * `screen.py` converts between screen pixels and degrees of visual angle for the monitor and seating distance.
 * `targets.py` holds the calibration and check grids and the full-screen OpenCV window that shows them.
+* `beam.py` reads Beam Eye Tracker's gaze point through Eyeware's SDK, when the user has installed it.
 * `run.py` tracks on its own thread while the window shows dots, and saves each run (dot times, frame timing, landmarks; no images).
 * `gazemodel.py` fits the per-user calibration: ridge regression from eye and head features to gaze angles, chosen by leave-one-dot-out error. NumPy only.
 * `filters.py` is a One Euro filter on gaze angles. `evaluate.py` scores runs against gates W3 to W6, and `phase1.py` ties the flows together.

@@ -12,3 +12,7 @@ results/
 *.mkv
 *.avi
 *.task
+
+# Eyeware Beam SDK: proprietary, installed by each user, never committed
+beam_eye_tracker_sdk*/
+eyeware/

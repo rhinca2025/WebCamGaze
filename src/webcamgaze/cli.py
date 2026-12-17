@@ -14,6 +14,10 @@ Phase 1 commands
   phase1     calibrate, check, wait 15 minutes, check again (adds W6), one summary
   try        full-screen view of the live gaze point
   refit      fit and score again from saved runs, offline
+
+Beam Eye Tracker (optional; Eyeware's app and SDK are installed separately)
+  beam        the same 21-dot check scored on Beam's gaze point, wait, check again (W3, W4, W6)
+  beam-score  score saved Beam runs again, offline
 """
 
 from __future__ import annotations
@@ -342,7 +346,7 @@ def compact_phase1(s: dict) -> str:
         f"W4 {_verdict(w4['pass'])}: jitter median {w4['median_rms_deg']} deg, worst {w4['worst_rms_deg']}",
         f"W5 {_verdict(w5.get('pass', False))}: capture to gaze p50/p95 {g.get('p50')}/{g.get('p95')} ms | tracker p50/p95 "
         f"{w5.get('tracker_ms', {}).get('p50')}/{w5.get('tracker_ms', {}).get('p95')} ms | {w5.get('fps')} fps | "
-        f"screen to frame p50 {fl.get('screen_to_frame_ms', {}).get('p50')} ms",
+        f"screen to frame p50 {fl.get('screen_to_frame_ms', {}).get('p50')} ms | dot reached p50 {w5.get('dot_arrival_ms', {}).get('p50')} ms",
     ]
     w6 = s.get("w6")
     if w6 and "growth_deg" in w6:
@@ -488,6 +492,133 @@ def cmd_refit(a) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- Beam Eye Tracker
+
+
+def print_beam(v: dict) -> None:
+    print_validation(v)
+    w5, oe, cf = v["w5"], v["with_one_euro"], v["confidence"]
+    arr = w5.get("dot_arrival_ms", {})
+    print(f"W5 not measured (Beam keeps its own clock). Beam sends {w5.get('beam_hz')} samples/s; "
+          f"a new dot is reached in {arr.get('p50')} ms median, your own eye reaction included")  # fmt: skip
+    print(f"  with our smoothing on top: centre {oe['centre_median_deg']} deg, outer {oe['outer_median_deg']} deg, jitter {oe['jitter_deg']} deg")
+    print(f"  Beam confidence per sample: high {cf['high']}, medium {cf['medium']}, low {cf['low']}, lost {cf['lost']} (used: {v['min_confidence']} and up)")
+
+
+def compact_beam(s: dict) -> str:
+    sy, val = s["system"], s["validation"]
+    w3, w4, w5, oe, cf = val["w3"], val["w4"], val["w5"], val["with_one_euro"], val["confidence"]
+    arr = w5.get("dot_arrival_ms", {})
+    lines = [
+        f"webcamgaze {sy['webcamgaze']} | {sy['os']} | Python {sy['python']} | Beam SDK {s.get('beam_sdk')}",
+        s["setup"],
+        f"W3 {_verdict(w3['pass'])}: centre {w3['centre']['median_deg']} deg (p80 {w3['centre']['p80_deg']}, bias h/v "
+        f"{w3['centre']['bias_h_deg']}/{w3['centre']['bias_v_deg']}) | outer {w3['outer']['median_deg']} deg (p80 {w3['outer']['p80_deg']}, "
+        f"bias h/v {w3['outer']['bias_h_deg']}/{w3['outer']['bias_v_deg']}) | samples {w3['frames_used']}/{w3['frames_in_windows']}",
+        f"W4 {_verdict(w4['pass'])}: jitter median {w4['median_rms_deg']} deg, worst {w4['worst_rms_deg']} | with our smoothing: "
+        f"centre {oe['centre_median_deg']} outer {oe['outer_median_deg']} jitter {oe['jitter_deg']}",
+        f"W5 not measured: Beam {w5.get('beam_hz')} samples/s, interval p95 {(w5.get('beam_interval_ms') or {}).get('p95')} ms, "
+        f"delivery spread p95 {w5.get('delivery_spread_ms', {}).get('p95')} ms | dot reached p50/p95 {arr.get('p50')}/{arr.get('p95')} ms",
+        f"Confidence: high {cf['high']} medium {cf['medium']} low {cf['low']} lost {cf['lost']} (min {val['min_confidence']})",
+    ]
+    w6 = s.get("w6")
+    if w6 and "growth_deg" in w6:
+        lines.append(f"W6 {_verdict(w6['pass'])}: {w6['before_deg']} -> {w6['after_deg']} deg after {w6['minutes']} min ({w6['growth_deg']:+}) | "
+                     f"centre {w6['centre_after_deg']} outer {w6['outer_after_deg']}")  # fmt: skip
+    elif w6:
+        lines.append(f"W6 not run: {w6.get('note')}")
+    lines.append(f"Worst dots: {_worst(val['points'])}")
+    return "\n".join(lines)
+
+
+def _min_conf(a) -> int:
+    from webcamgaze.beam import CONFIDENCE
+
+    return CONFIDENCE[a.min_confidence]
+
+
+def cmd_beam(a) -> int:
+    from webcamgaze import sysinfo
+    from webcamgaze.beam import connect, load_sdk, sdk_version
+    from webcamgaze.evaluate import drift
+    from webcamgaze.phase1 import beam_check, beam_live, beam_validate
+    from webcamgaze.targets import OpenCvDisplay
+
+    sdk = load_sdk()
+    geom = _geom(a)
+    if a.check:
+        api = connect(sdk, (0, 0, geom.width_px, geom.height_px))
+        r = beam_check(api, sdk, geom, a.seconds or 5.0)
+        print(json.dumps(r, indent=2))
+        if not r["samples"]:
+            print("No samples from Beam. Open the Beam Eye Tracker app, sign in, turn tracking on, and try again.")
+        return 0 if r["samples"] else 2
+
+    started = time.time()
+    display = OpenCvDisplay(geom)
+    display.open()
+    try:
+        rect = tuple(display.rect) if display.rect else (0, 0, geom.width_px, geom.height_px)
+        api = connect(sdk, rect)
+        if a.live:
+            print(json.dumps(beam_live(display, api, sdk, geom, a.seconds)))
+            return 0
+        print(_describe_setup(geom) + " | gaze from Beam Eye Tracker (Eyeware)")
+        run, first = beam_validate(display, api, sdk, geom, _timing(a), _min_conf(a))
+    finally:
+        display.close()
+    first["run"] = str(run.folder)
+    print_beam(first)
+    res = {"source": "beam", "beam_sdk": sdk_version(api), "setup": _describe_setup(geom) + " | Beam Eye Tracker", "validation": first,
+           "system": sysinfo.collect()}  # fmt: skip
+    if a.drift_minutes > 0:
+        waited = _wait_minutes(a.drift_minutes)
+        print("\nSecond accuracy check (W6). The window opens again; press Space when ready.")
+        display = OpenCvDisplay(geom)
+        display.open()
+        try:
+            run2, second = beam_validate(display, api, sdk, geom, _timing(a), _min_conf(a))
+        finally:
+            display.close()
+        second["run"] = str(run2.folder)
+        print_beam(second)
+        res["validation_later"] = second
+        res["w6"] = drift(first, second, waited)
+    else:
+        res["w6"] = {"pass": False, "note": "skipped (--drift-minutes 0)"}
+    res["minutes_total"] = round((time.time() - started) / 60, 1)
+    path = _save(res, "beam", a.summary)
+    print("\n================ Beam summary (send this back) ================")
+    print(compact_beam(res))
+    print("===============================================================")
+    print(f"Full results: {path}")
+    ok = first["w3"]["pass"] and first["w4"]["pass"] and res["w6"].get("pass")
+    return 0 if ok else 2
+
+
+def cmd_beam_score(a) -> int:
+    from webcamgaze.evaluate import drift, evaluate_beam_run
+    from webcamgaze.run import RunData
+    from webcamgaze.screen import ScreenGeometry
+
+    out = {"validations": []}
+    results = []
+    for folder in a.runs:
+        run = RunData.load(Path(folder))
+        geom = ScreenGeometry.from_dict(run.meta["screen"])
+        r = evaluate_beam_run(run, geom, _min_conf(a))
+        r["run"] = folder
+        results.append(r)
+        out["validations"].append(r)
+        print(f"\n{folder}")
+        print_beam(r)
+    if len(results) >= 2:
+        out["w6"] = drift(results[0], results[-1], minutes=float("nan"))
+        print(f"\nW6 {_verdict(out['w6']['pass'])}: {out['w6']['before_deg']} -> {out['w6']['after_deg']} deg")
+    print(f"Saved {_save(out, 'beam-score', a.out)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="wcg", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -568,6 +699,22 @@ def build_parser() -> argparse.ArgumentParser:
     _camera_args(t1)
     t1.add_argument("--seconds", type=float, default=None, help="stop after this long (default: Esc)")
     t1.set_defaults(func=cmd_try)
+
+    bm = sub.add_parser("beam", help="score Beam Eye Tracker's gaze on the same dots (W3, W4, W6); Beam installed separately")
+    _screen_args(bm)
+    bm.add_argument("--check", action="store_true", help="only connect to Beam and listen for a few seconds; no window, nothing recorded")
+    bm.add_argument("--live", action="store_true", help="show Beam's gaze point full screen (Esc to stop); nothing recorded")
+    bm.add_argument("--seconds", type=float, default=None, help="how long --check or --live runs")
+    bm.add_argument("--min-confidence", default="medium", choices=["low", "medium", "high"], help="lowest Beam confidence to score (default medium)")
+    bm.add_argument("--drift-minutes", type=float, default=15.0, help="wait before the second check (default 15, 0 skips W6)")
+    bm.add_argument("--summary", help="where to write the summary JSON")
+    bm.set_defaults(func=cmd_beam)
+
+    bs = sub.add_parser("beam-score", help="score saved Beam runs again, oldest first")
+    bs.add_argument("runs", nargs="+", help="beam-validation run folders")
+    bs.add_argument("--min-confidence", default="medium", choices=["low", "medium", "high"])
+    bs.add_argument("--out")
+    bs.set_defaults(func=cmd_beam_score)
 
     r1 = sub.add_parser("refit", help="fit and score again from saved runs")
     r1.add_argument("calibration", help="calibration run folder")

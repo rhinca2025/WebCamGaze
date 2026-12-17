@@ -221,7 +221,7 @@ class RunData:
         targets = [json.loads(l) for l in (folder / "targets.jsonl").read_text(encoding="utf-8").splitlines() if l]
         frames = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines() if l]
         raw = np.frombuffer((folder / "landmarks.bin").read_bytes(), dtype=np.float32).reshape(-1, RAW_FLOATS)
-        if len(raw) != len(frames):
+        if len(raw) != len(frames) and not (meta.get("source") == "beam" and len(raw) == 0):
             raise ValueError(f"{folder}: {len(frames)} frames listed but {len(raw)} landmark records")
         return RunData(meta["kind"], meta, targets, frames, raw.copy(), folder)
 
@@ -244,14 +244,17 @@ def _check(loop: TrackerLoop) -> None:
         raise RuntimeError(f"tracking stopped: {loop.error}")
 
 
-def wait_for_start(display: Display, loop: TrackerLoop, title: list[str], timeout_s: float | None = None) -> None:
+FACE_STATUS = ("Face found. Press SPACE to start, Esc to stop.", "Looking for your face ... (Esc to stop)")
+
+
+def wait_for_start(display: Display, loop: TrackerLoop, title: list[str], timeout_s: float | None = None, status_text: tuple[str, str] = FACE_STATUS) -> None:
     """Instruction screen with a live face indicator; Space starts, Esc aborts."""
     started = time.monotonic()
     while True:
         _check(loop)
         rec = loop.latest
         face = rec is not None and rec.face
-        status = "Face found. Press SPACE to start, Esc to stop." if face else "Looking for your face ... (Esc to stop)"
+        status = status_text[0] if face else status_text[1]
         display.message(title + ["", status])
         key = display.poll(60)
         if key == ESC:
@@ -357,7 +360,7 @@ def make_run(kind: str, loop: TrackerLoop, targets: list[dict], meta: dict, flas
     meta = dict(meta, kind=kind, format=FORMAT_VERSION, frames=len(frames), frame_size=list(size or (0, 0)))
     if flash is not None:
         meta["flash"] = flash
-    assert raw.shape[0] == len(frames) and RAW_BYTES == RAW_FLOATS * 4
+    assert (raw.shape[0] == len(frames) or meta.get("source") == "beam") and RAW_BYTES == RAW_FLOATS * 4
     return RunData(kind, meta, targets, frames, raw)
 
 
