@@ -6,6 +6,11 @@ the left of an unmirrored webcam image. Landmark indices are from MediaPipe's
 
 Phase 0 only records these features. Phase 1 turns them into screen gaze with a
 per-user calibration, so nothing here claims to be a gaze direction.
+
+The eye-mesh block (eye_mesh, MESH_INDICES) follows the feature extraction of
+EyeTrax 0.4.0 by ck-zhang (MIT License, Copyright (c) 2024 ck-zhang,
+https://github.com/ck-zhang/eyetrax). The landmark index lists are copied from
+its constants.py; the rest is written here. See THIRD_PARTY_NOTICES.md.
 """
 
 from __future__ import annotations
@@ -127,8 +132,74 @@ def lid_position(px: np.ndarray, eye: tuple[int, ...], lids: tuple[int, int], ir
     return (float(px[iris] @ n) - top) / span
 
 
+# Landmarks around each eye (brows, lids, iris ring, socket) and a few on the
+# rest of the face, from EyeTrax 0.4.0 constants.py (MIT, Copyright (c) 2024
+# ck-zhang). "LEFT" there is the left of the image, the person's right eye.
+# fmt: off
+_MESH_LEFT = (
+    107, 66, 105, 63, 70, 55, 65, 52, 53, 46,
+    468, 469, 470, 471, 472, 133, 33,
+    173, 157, 158, 159, 160, 161, 246,
+    155, 154, 153, 145, 144, 163, 7,
+    243, 190, 56, 28, 27, 29, 30, 247,
+    130, 25, 110, 24, 23, 22, 26, 112,
+    244, 189, 221, 222, 223, 224, 225, 113,
+    226, 31, 228, 229, 230, 231, 232, 233,
+    193, 245, 128, 121, 120, 119, 118, 117,
+    111, 35, 124, 143, 156,
+)
+_MESH_RIGHT = (
+    336, 296, 334, 293, 300, 285, 295, 282, 283, 276,
+    473, 476, 475, 474, 477, 362, 263,
+    398, 384, 385, 386, 387, 388, 466,
+    382, 381, 380, 374, 373, 390, 249,
+    463, 414, 286, 258, 257, 259, 260, 467,
+    359, 255, 339, 254, 253, 252, 256, 341,
+    464, 413, 441, 442, 443, 444, 445, 342,
+    446, 261, 448, 449, 450, 451, 452, 453,
+    417, 465, 357, 350, 349, 348, 347, 346,
+    340, 265, 353, 372, 383,
+)
+_MESH_MUTUAL = (4, 10, 151, 9, 152, 234, 454, 58, 288)  # nose, top, forehead, brow, chin, sides, jaw
+# fmt: on
+MESH_INDICES = _MESH_LEFT + _MESH_RIGHT + _MESH_MUTUAL
+MESH_DIM = 3 * len(MESH_INDICES) + 3  # (x, y, z) per point, then three head angles
+FEATURE_DIM = len(GAZE_FEATURES) + MESH_DIM
+
+
+def eye_mesh(landmarks: np.ndarray) -> np.ndarray:
+    """EyeTrax-style eye features: MESH_INDICES points in a head frame, plus its angles.
+
+    The frame's origin is the midpoint of the outer eye corners (33, 263), x runs
+    from one corner to the other, y points toward the top of the head (10), and
+    points are scaled by the corner distance. So the iris moving inside the eye
+    shows up directly, with head position and size taken out. Works on the
+    normalized landmarks, as EyeTrax does.
+    """
+    p = np.asarray(landmarks, dtype=np.float64)[:, :3]
+    a, b, top = p[33], p[263], p[10]
+    centre = (a + b) / 2.0
+    x = b - a
+    x /= np.linalg.norm(x) + 1e-9
+    y = top - centre
+    y /= np.linalg.norm(y) + 1e-9
+    y = y - (y @ x) * x
+    y /= np.linalg.norm(y) + 1e-9
+    z = np.cross(x, y)
+    z /= np.linalg.norm(z) + 1e-9
+    r = np.column_stack((x, y, z))
+    q = (p[list(MESH_INDICES)] - centre) @ r
+    span = float(np.linalg.norm(r.T @ (b - a)))
+    if span > 1e-7:
+        q /= span
+    yaw = math.atan2(r[1, 0], r[0, 0])
+    pitch = math.atan2(-r[2, 0], math.hypot(r[2, 1], r[2, 2]))
+    roll = math.atan2(r[2, 1], r[2, 2])
+    return np.concatenate([q.ravel(), [yaw, pitch, roll]])
+
+
 def gaze_features(landmarks: np.ndarray, matrix: np.ndarray | None, width: int, height: int) -> np.ndarray:
-    """One float64 vector per frame, ordered as GAZE_FEATURES."""
+    """One float64 vector of FEATURE_DIM per frame: GAZE_FEATURES, then eye_mesh."""
     px = to_pixels(landmarks, width, height)
     ur, vr = iris_in_eye(px, EYE_R, IRIS_R)
     ul, vl = iris_in_eye(px, EYE_L, IRIS_L)
@@ -144,6 +215,7 @@ def gaze_features(landmarks: np.ndarray, matrix: np.ndarray | None, width: int, 
             ul, vl, lid_position(px, EYE_L, LID_L, IRIS_L), eye_aspect_ratio(px, EYE_L),
             yaw, pitch, roll,
             tx, ty, tz,
+            *eye_mesh(landmarks),
         ],
         dtype=np.float64,
     )  # fmt: skip

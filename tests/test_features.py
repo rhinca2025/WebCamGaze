@@ -49,3 +49,40 @@ def test_degenerate_eye_is_safe():
     px = np.zeros((F.NUM_LANDMARKS, 2))
     assert F.eye_aspect_ratio(px, F.EYE_L) == 0.0
     assert F.iris_in_eye(px, F.EYE_L, F.IRIS_L) == (0.0, 0.0)
+
+
+def _face(rng):
+    lm = rng.uniform(0.3, 0.7, size=(F.NUM_LANDMARKS, 3))
+    lm[:, 2] = rng.normal(0, 0.02, F.NUM_LANDMARKS)
+    lm[33], lm[263], lm[10] = (0.40, 0.45, 0.0), (0.60, 0.45, 0.0), (0.50, 0.25, -0.01)
+    return lm
+
+
+def test_eye_mesh_ignores_head_position_size_and_roll():
+    rng = np.random.default_rng(3)
+    lm = _face(rng)
+    base = F.eye_mesh(lm)
+    assert base.shape == (F.MESH_DIM,) == (3 * 161 + 3,)
+    a = np.radians(12)
+    rot = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    moved = (lm - 0.5) @ rot.T * 1.3 + np.array([0.55, 0.48, 0.01])
+    m = F.eye_mesh(moved)
+    assert np.allclose(m[:-3], base[:-3], atol=1e-9)  # points in the head frame
+    assert not np.allclose(m[-3:], base[-3:])  # the head angles see the roll
+
+
+def test_eye_mesh_follows_the_iris():
+    rng = np.random.default_rng(4)
+    lm = _face(rng)
+    moved = lm.copy()
+    moved[468:478, 0] += 0.01  # both irises look sideways
+    d = F.eye_mesh(moved) - F.eye_mesh(lm)
+    changed = {F.MESH_INDICES[i // 3] for i in np.flatnonzero(np.abs(d[:-3]) > 1e-9)}
+    assert changed == set(range(468, 478))
+
+
+def test_gaze_features_length():
+    rng = np.random.default_rng(5)
+    x = F.gaze_features(_face(rng), None, 1920, 1080)
+    assert x.shape == (F.FEATURE_DIM,)
+    assert np.allclose(x[len(F.GAZE_FEATURES):], F.eye_mesh(_face(np.random.default_rng(5))))

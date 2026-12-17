@@ -188,12 +188,12 @@ class RunData:
     extra: dict = field(default_factory=dict)
 
     def features(self) -> tuple[np.ndarray, np.ndarray]:
-        """(n, len(GAZE_FEATURES)) features and a face mask, recomputed from landmarks."""
-        from webcamgaze.features import GAZE_FEATURES, NUM_LANDMARKS
+        """(n, FEATURE_DIM) features and a face mask, recomputed from landmarks."""
+        from webcamgaze.features import FEATURE_DIM, NUM_LANDMARKS
 
         w, h = self.meta["frame_size"]
         n = len(self.landmarks)
-        out = np.zeros((n, len(GAZE_FEATURES)))
+        out = np.zeros((n, FEATURE_DIM))
         face = self.landmarks[:, 0] > 0.5 if n else np.zeros(0, bool)
         for i in np.flatnonzero(face):
             rec = self.landmarks[i]

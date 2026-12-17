@@ -10,6 +10,10 @@ the lowest leave-one-target-out error is kept. Leaving out whole targets, not
 frames, matters: frames of one target are nearly identical, so leaving out
 single frames would let an overfitted model look perfect.
 
+One candidate, "eyemesh", is a plain ridge on the EyeTrax-style eye-mesh block
+(features.eye_mesh), as EyeTrax does it (StandardScaler + Ridge); it competes in
+the same cross-validation as the others.
+
 Only NumPy is used, so nothing here adds a dependency or a license.
 """
 
@@ -21,9 +25,11 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from webcamgaze.features import GAZE_FEATURES
+from webcamgaze.features import GAZE_FEATURES, MESH_DIM
 
-FORMAT_VERSION = 1
+# 2: features gained the eye-mesh block, so version 1 files cannot be read.
+FORMAT_VERSION = 2
+STORED_FEATURES = [*GAZE_FEATURES, f"eyemesh:{MESH_DIM}"]
 _I = {n: i for i, n in enumerate(GAZE_FEATURES)}
 
 # Derived variables. The two eyes' u axes point in opposite directions (each runs
@@ -37,6 +43,7 @@ BASE_VARS = (
 
 
 def base_variables(x: np.ndarray) -> np.ndarray:
+    """BASE_VARS, followed by the eye-mesh columns when x has them."""
     x = np.atleast_2d(np.asarray(x, dtype=np.float64))
     c = lambda n: x[:, _I[n]]  # noqa: E731
     cols = {
@@ -47,7 +54,8 @@ def base_variables(x: np.ndarray) -> np.ndarray:
     }
     for n in ("u_r", "v_r", "lid_r", "u_l", "v_l", "lid_l", "yaw", "pitch", "roll", "tx", "ty", "tz"):
         cols[n] = c(n)
-    return np.column_stack([cols[n] for n in BASE_VARS])
+    named = np.column_stack([cols[n] for n in BASE_VARS])
+    return np.hstack([named, x[:, len(GAZE_FEATURES):]])
 
 
 @dataclass(frozen=True)
@@ -55,6 +63,7 @@ class Candidate:
     name: str
     quad: tuple[str, ...]  # variables expanded to all products up to degree 2
     lin: tuple[str, ...]  # variables added linearly
+    mesh: bool = False  # use the eye-mesh block, linearly, instead
 
 
 CANDIDATES = (
@@ -62,6 +71,7 @@ CANDIDATES = (
     Candidate("quad", ("eh", "ev", "elid"), ("yaw", "pitch", "roll")),
     Candidate("quad-joint", ("eh", "ev", "elid", "yaw", "pitch"), ("roll",)),
     Candidate("per-eye", (), ("u_r", "v_r", "lid_r", "u_l", "v_l", "lid_l", "yaw", "pitch", "roll")),
+    Candidate("eyemesh", (), (), mesh=True),
 )
 # Models that also use where the head sits (tx, ty, tz). They win the
 # cross-validation when the user holds still, but the head never sits in the
@@ -81,6 +91,8 @@ _BI = {n: i for i, n in enumerate(BASE_VARS)}
 
 def design(z: np.ndarray, cand: Candidate) -> np.ndarray:
     """Design matrix (no intercept column) from standardized base variables z."""
+    if cand.mesh:
+        return z[:, len(BASE_VARS):]
     cols = []
     q = [z[:, _BI[n]] for n in cand.quad]
     cols.extend(q)
@@ -133,7 +145,7 @@ class GazeModel:
         return next(c for c in CANDIDATES + RETIRED_CANDIDATES if c.name == self.candidate)
 
     def predict(self, x: np.ndarray) -> np.ndarray:
-        """Feature rows (n, len(GAZE_FEATURES)) to (n, 2) gaze angles in degrees."""
+        """Feature rows (n, FEATURE_DIM) to (n, 2) gaze angles in degrees."""
         z = (base_variables(x) - self.base_mean) / self.base_std
         a = design(z, self._cand())
         return (a - self.design_mean) @ self.coef + self.intercept
@@ -150,7 +162,7 @@ class GazeModel:
     def to_dict(self) -> dict:
         return {
             "format": FORMAT_VERSION,
-            "features": list(GAZE_FEATURES),
+            "features": STORED_FEATURES,
             "candidate": self.candidate,
             "alpha": self.alpha,
             "base_mean": self.base_mean.tolist(),
@@ -164,7 +176,7 @@ class GazeModel:
 
     @staticmethod
     def from_dict(d: dict) -> "GazeModel":
-        if d.get("format") != FORMAT_VERSION or d.get("features") != list(GAZE_FEATURES):
+        if d.get("format") != FORMAT_VERSION or d.get("features") != STORED_FEATURES:
             raise ValueError("calibration was made by a different version; please calibrate again")
         return GazeModel(
             candidate=d["candidate"],
@@ -239,15 +251,19 @@ def cross_validate(b: np.ndarray, y: np.ndarray, groups: np.ndarray, cand: Candi
 def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: float = 60.0) -> GazeModel:
     """Fit every candidate, keep the one with the lowest cross-validated error.
 
-    x: (n, len(GAZE_FEATURES)) features of clean frames; y: (n, 2) target angles
-    in degrees; groups: (n,) target index of each frame.
+    x: (n, FEATURE_DIM) features of clean frames; y: (n, 2) target angles in
+    degrees; groups: (n,) target index of each frame. Rows of only
+    len(GAZE_FEATURES) columns are accepted too; then the eye-mesh model is skipped.
     """
     if len(np.unique(groups)) < 6:
         raise ValueError("need frames from at least 6 targets to calibrate")
     b = base_variables(x)
     scores = {}
     best = None
+    has_mesh = b.shape[1] > len(BASE_VARS)
     for cand in CANDIDATES:
+        if cand.mesh and not has_mesh:
+            continue
         for alpha in ALPHAS:
             e = cross_validate(b, y, groups, cand, alpha, distance_cm)
             scores[f"{cand.name}@{alpha:g}"] = round(e, 3)

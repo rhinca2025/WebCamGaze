@@ -53,7 +53,7 @@ Our own webcam calibration didn't hold 3° once the head settled differently, so
 * `targets.py` holds the calibration and check grids and the full-screen OpenCV window that shows them.
 * `beam.py` reads Beam Eye Tracker's gaze point through Eyeware's SDK, when the user has installed it.
 * `run.py` tracks on its own thread while the window shows dots, and saves each run (dot times, frame timing, landmarks; no images).
-* `gazemodel.py` fits the per-user calibration: ridge regression from eye and head features to gaze angles, chosen by leave-one-dot-out error. NumPy only.
+* `gazemodel.py` fits the per-user calibration: ridge regression from eye and head features, or from an EyeTrax-style eye mesh, to gaze angles, chosen by leave-one-dot-out error. NumPy only.
 * `filters.py` is a One Euro filter on gaze angles. `evaluate.py` scores runs against gates W3 to W6, and `phase1.py` ties the flows together.
 * `session.py` records every tracked frame with its timestamp and packet, then replays the session through the same tracker and checks that every frame, landmark and packet matches the live run bit for bit.
 * `sources.py` is the seam the later control layer will poll: `receive()` returns the newest packet without blocking, live or from a replay.
