@@ -65,7 +65,7 @@ def cmd_info(a) -> int:
 
 def cmd_cameras(a) -> int:
     from webcamgaze import sysinfo
-    from webcamgaze.camera import CameraConfig, measure_mode
+    from webcamgaze.camera import CameraConfig, probe_mode
 
     names = sysinfo.camera_names()
     if names:
@@ -75,13 +75,14 @@ def cmd_cameras(a) -> int:
     modes = [tuple(int(v) for v in m.split("x")) for m in a.modes.split(",")]
     found = []
     for idx in range(a.max_index + 1):
-        first = measure_mode(CameraConfig(idx, *modes[0], a.fps, a.backend, a.fourcc), frames=10)
+        first = probe_mode(CameraConfig(idx, *modes[0], a.fps, a.backend, a.fourcc), a.timeout, frames=10)
         if "error" in first:
             continue
         print(f"\nCamera index {idx}:")
         entry = {"index": idx, "modes": []}
         for w, h in modes:
-            info = measure_mode(CameraConfig(idx, w, h, a.fps, a.backend, a.fourcc))
+            print(f"  trying {w}x{h} (up to {a.timeout:g} s) ...", flush=True)
+            info = probe_mode(CameraConfig(idx, w, h, a.fps, a.backend, a.fourcc), a.timeout)
             entry["modes"].append(info)
             if "error" in info:
                 print(f"  {w}x{h}: {info['error']}")
@@ -497,6 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
     _camera_args(c)
     c.add_argument("--max-index", type=int, default=3)
     c.add_argument("--modes", default="640x480,1280x720,1920x1080")
+    c.add_argument("--timeout", type=float, default=25.0, help="seconds to wait for each mode before reporting it as stalled")
     c.add_argument("--out")
     c.set_defaults(func=cmd_cameras)
 

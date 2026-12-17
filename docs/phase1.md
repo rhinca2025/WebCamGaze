@@ -75,3 +75,5 @@ Under `%LOCALAPPDATA%\WebCamGaze`:
 ## When the new camera arrives
 
 Run `wcg cameras` to find its index and which modes reach 30 fps, then run `phase1` again with that camera, for example `--camera 1 --width 1920 --height 1080`. A calibration is tied to the camera mode, so `validate` and `try` refuse a mismatched one.
+
+Each mode is probed in a separate process and reported as stalled after `--timeout` seconds (default 25), because some drivers open a mode and then never send a frame. With Windows' default backend (MSMF) the Logitech BRIO stalled at 3840x2160; DirectShow usually delivers 4K over MJPG: `wcg cameras --backend dshow --modes 1920x1080,3840x2160`. A run that asks for a stalled mode stops after 20 s with the same advice instead of waiting.
