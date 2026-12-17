@@ -619,6 +619,20 @@ def cmd_beam_score(a) -> int:
     return 0
 
 
+def cmd_ir_probe(a) -> int:
+    from webcamgaze import irprobe
+    from webcamgaze.paths import data_home
+
+    if a.list:
+        print(json.dumps(irprobe.list_sources_dicts(), indent=2))
+        return 0
+    folder = Path(a.out) if a.out else data_home() / "ir-probe" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    print(f"Recording {a.seconds:g} s from the IR camera. Sit as you do for calibration and look at the screen centre.")
+    summary, folder = irprobe.run_probe(a.source, a.seconds, a.format, a.keep, folder)
+    print(irprobe.summary_text(summary, folder))
+    return 0 if summary["frames"] else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="wcg", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -715,6 +729,15 @@ def build_parser() -> argparse.ArgumentParser:
     bs.add_argument("--min-confidence", default="medium", choices=["low", "medium", "high"])
     bs.add_argument("--out")
     bs.set_defaults(func=cmd_beam_score)
+
+    ir = sub.add_parser("ir-probe", help="record a few seconds from the IR (Windows Hello) camera and measure the eyes; needs the [ir] extra")
+    ir.add_argument("--list", action="store_true", help="list IR cameras and their formats, record nothing")
+    ir.add_argument("--source", type=int, default=0, help="IR camera index from --list (default 0)")
+    ir.add_argument("--seconds", type=float, default=5.0, help="how long to record (default 5)")
+    ir.add_argument("--format", help="WxH to request, e.g. 640x480 (default: the largest offered)")
+    ir.add_argument("--keep", type=int, default=10, help="how many raw IR frames to save as PNG besides the eye close-ups (default 10, 0 for none)")
+    ir.add_argument("--out", help="folder for the images and summary.json")
+    ir.set_defaults(func=cmd_ir_probe)
 
     r1 = sub.add_parser("refit", help="fit and score again from saved runs")
     r1.add_argument("calibration", help="calibration run folder")

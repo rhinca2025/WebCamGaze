@@ -44,6 +44,10 @@ It shows 28 calibration dots and four rounds of 9 with your head held turned, th
 
 Our own webcam calibration didn't hold 3° once the head settled differently, so the plan's fallback is a commercial gaze source behind the same interface. `wcg beam` scores Beam Eye Tracker's gaze point on the same check dots. Beam and its SDK are Eyeware's proprietary software, installed by each user under Eyeware's licence and not included here; Beam is not a medical device. See [docs/beam.md](docs/beam.md).
 
+## IR camera probe (optional)
+
+The BRIO also has an infrared camera, the one Windows Hello uses, with its own IR lights. Under IR the pupil can stand out from the iris and the lights leave a small reflection on the eye, which is what dedicated eye trackers measure. `wcg ir-probe` records a few seconds from that camera and reports how many pixels your eye and iris cover, how often the IR lights are on, and whether the pupil and reflection show. It needs the optional `ir` extra (pywinrt, MIT). See [docs/irprobe.md](docs/irprobe.md).
+
 ## How it works
 
 * `camera.py` reads the webcam on its own thread, so tracking never waits on the camera.
@@ -52,6 +56,7 @@ Our own webcam calibration didn't hold 3° once the head settled differently, so
 * `screen.py` converts between screen pixels and degrees of visual angle for the monitor and seating distance.
 * `targets.py` holds the calibration and check grids and the full-screen OpenCV window that shows them.
 * `beam.py` reads Beam Eye Tracker's gaze point through Eyeware's SDK, when the user has installed it.
+* `irprobe.py` reads the IR camera through Windows' frame-source API and measures the eyes in it, for `wcg ir-probe`.
 * `run.py` tracks on its own thread while the window shows dots, and saves each run (dot times, frame timing, landmarks; no images).
 * `gazemodel.py` fits the per-user calibration: ridge regression from eye and head features, or from an EyeTrax-style eye mesh, to gaze angles, chosen by leave-one-dot-out error. NumPy only.
 * `filters.py` is a One Euro filter on gaze angles. `evaluate.py` scores runs against gates W3 to W6, and `phase1.py` ties the flows together.

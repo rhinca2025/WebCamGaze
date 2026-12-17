@@ -7,6 +7,7 @@
 | OpenCV (`opencv-contrib-python`, installed by MediaPipe) | Camera capture, image encode and decode | Apache-2.0 |
 | NumPy | Arrays | BSD-3-Clause |
 | EyeTrax 0.4.0 (ck-zhang/eyetrax) | Eye-mesh landmark index lists copied into `features.py`; the feature method is reimplemented | MIT, Copyright (c) 2024 ck-zhang |
+| pywinrt 4 (`winrt-runtime`, `winrt-Windows.*`), optional `ir` extra, Windows only | Opens the IR camera for `wcg ir-probe`; used as an installed package, no code copied | MIT, Copyright (c) Microsoft Corporation and David Lechner |
 
 Test-only: MediaPipe's `portrait.jpg` test asset (Apache-2.0) is downloaded by the test suite and is not stored in this repository.
 
