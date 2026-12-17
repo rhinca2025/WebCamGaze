@@ -67,7 +67,7 @@ def eye_width_px(run: RunData) -> float:
     return float(np.median(np.concatenate(widths)))
 
 
-def fit_from_run(run: RunData, geom: ScreenGeometry) -> tuple[GazeModel, dict]:
+def fit_from_run(run: RunData, geom: ScreenGeometry, only: tuple[str, ...] | None = None) -> tuple[GazeModel, dict]:
     t0 = time.perf_counter()
     feats, face = run.features()
     t1 = time.perf_counter()
@@ -76,7 +76,7 @@ def fit_from_run(run: RunData, geom: ScreenGeometry) -> tuple[GazeModel, dict]:
     x, g = feats[use], lab[use]
     keep = clean_samples(x, g)
     angles = target_angles(run, geom)
-    model = fit_model(x[keep], angles[g[keep]], g[keep], geom.distance_cm)
+    model = fit_model(x[keep], angles[g[keep]], g[keep], geom.distance_cm, only=only)
     t2 = time.perf_counter()
     report = {
         "frames_total": len(run.frames),
@@ -433,3 +433,75 @@ def drift(before: dict, after: dict, minutes: float) -> dict:
         "outer_after_deg": after["w3"]["outer"]["median_deg"],
         "limit_deg": W6_DRIFT_DEG,
     }
+
+
+POSE_VARS = ("yaw", "pitch", "roll", "tx", "ty", "tz", "ear")
+
+
+def run_conditions(run: RunData) -> dict:
+    """Median head pose, eye openness, frame brightness and eye width over a run's dot windows."""
+    from webcamgaze.gazemodel import BASE_VARS, base_variables
+
+    feats, face = run.features()
+    lab = _window_labels(run)
+    use = face & (lab >= 0)
+    out: dict = {}
+    if use.any():
+        b = base_variables(feats[use])
+        for n in POSE_VARS:
+            out[n] = _r(float(np.median(b[:, BASE_VARS.index(n)])), 3)
+    bright = [f.get("brightness") for f, u in zip(run.frames, use) if u and f.get("brightness") is not None]
+    out["brightness"] = _r(float(np.median(bright)), 1) if bright else None
+    out["eye_width_px"] = _r(eye_width_px(run), 1)
+    return out
+
+
+def offset_corrected(run: RunData, model: GazeModel, geom: ScreenGeometry, params: OneEuroParams | None = None, n: int = 3) -> float | None:
+    """Median error on a check after removing the offset seen on its n dots nearest the centre.
+
+    The other dots are scored, so this is what a short n-dot recentre before use
+    would leave. None when the check has too few dots.
+    """
+    _, filt, valid = predict_run(run, model, params)
+    lab = _window_labels(run)
+    angles = target_angles(run, geom)
+    err = {}
+    for k in range(len(run.targets)):
+        m = (lab == k) & valid
+        if m.any():
+            err[k] = np.nanmean(filt[m], axis=0) - angles[k]
+    if len(err) <= n:
+        return None
+    near = sorted(err, key=lambda k: float(np.hypot(*angles[k])))[:n]
+    off = np.mean([err[k] for k in near], axis=0)
+    return _r(float(np.median([np.hypot(*(err[k] - off)) for k in err if k not in near])), 2)
+
+
+def drift_report(cal: RunData, vals: list[RunData], geom: ScreenGeometry, params: OneEuroParams | None = None) -> dict:
+    """For each camera: conditions in each run, and every candidate model's error on each check.
+
+    Shows whether the head, the light or the model moved between the first check
+    and a later one, and which model would have held.
+    """
+    from webcamgaze.gazemodel import CANDIDATES
+
+    views = [("camera 1", cal, vals)]
+    if cal.second is not None and all(v.second is not None for v in vals):
+        views.append(("camera 2", cal.second, [v.second for v in vals]))
+    out = {"cameras": []}
+    for name, c, vs in views:
+        cam = {"camera": name, "conditions": {"calibration": run_conditions(c), "checks": [run_conditions(v) for v in vs]}, "models": []}
+        for cand in CANDIDATES:
+            try:
+                model, _ = fit_from_run(c, geom, only=(cand.name,))
+            except (ValueError, AssertionError):  # too few dots, or no eye-mesh columns
+                continue
+            checks = []
+            for v in vs:
+                w3 = evaluate_run(v, model, geom, params)["w3"]
+                checks.append({"all_deg": w3["all_median_deg"], "centre_deg": w3["centre"]["median_deg"], "outer_deg": w3["outer"]["median_deg"],
+                               "bias_h_deg": w3["centre"]["bias_h_deg"], "bias_v_deg": w3["centre"]["bias_v_deg"],
+                               "after_offset_deg": offset_corrected(v, model, geom, params)})  # fmt: skip
+            cam["models"].append({"model": cand.name, "alpha": model.alpha, "cv_deg": model.info["cv_median_deg"], "checks": checks})
+        out["cameras"].append(cam)
+    return out

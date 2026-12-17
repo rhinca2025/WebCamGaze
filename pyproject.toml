@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webcamgaze"
-version = "0.2.10"
+version = "0.2.11"
 description = "Webcam eye-gaze control for Windows (Phase 1: calibration and accuracy gates)"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

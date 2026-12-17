@@ -625,6 +625,32 @@ def cmd_refit(a) -> int:
     return 0
 
 
+def cmd_drift_report(a) -> int:
+    from webcamgaze.evaluate import drift_report
+    from webcamgaze.filters import OneEuroParams
+    from webcamgaze.run import RunData
+    from webcamgaze.screen import ScreenGeometry
+
+    cal = RunData.load(Path(a.calibration))
+    vals = [RunData.load(Path(v)) for v in a.validation]
+    geom = ScreenGeometry.from_dict(cal.meta["screen"])
+    print("Fitting every model on each camera; this can take a few minutes ...", flush=True)
+    r = drift_report(cal, vals, geom, OneEuroParams(a.min_cutoff, a.beta))
+    print("\n================ Drift report (send this back) ================")
+    print(f"calibration {Path(a.calibration).name} | checks {', '.join(Path(v).name for v in a.validation)}")
+    for cam in r["cameras"]:
+        print(f"{cam['camera']}:")
+        cond = cam["conditions"]
+        for label, c in [("calibration", cond["calibration"])] + [(f"check {k + 1}", c) for k, c in enumerate(cond["checks"])]:
+            print(f"  {label:11s} " + " ".join(f"{k} {c.get(k)}" for k in ("yaw", "pitch", "roll", "tx", "ty", "tz", "ear", "brightness", "eye_width_px")))
+        for m in cam["models"]:
+            checks = " | ".join(f"check {k + 1} all {c['all_deg']} centre {c['centre_deg']} outer {c['outer_deg']} bias {c['bias_h_deg']}/{c['bias_v_deg']} recentred {c['after_offset_deg']}"
+                                for k, c in enumerate(m["checks"]))  # fmt: skip
+            print(f"  {m['model']:10s} alpha {m['alpha']:g} cv {m['cv_deg']} | {checks}")
+    print(f"Saved {_save(r, 'drift-report', a.out)}")
+    return 0
+
+
 # ---------------------------------------------------------------- Beam Eye Tracker
 
 
@@ -895,6 +921,14 @@ def build_parser() -> argparse.ArgumentParser:
     r1.add_argument("--beta", type=float, default=0.01, help="One Euro beta per deg/s")
     r1.add_argument("--out")
     r1.set_defaults(func=cmd_refit)
+
+    dr = sub.add_parser("drift-report", help="head pose, light and every model's error in each check, per camera")
+    dr.add_argument("calibration", help="calibration run folder")
+    dr.add_argument("validation", nargs="+", help="validation run folders, oldest first")
+    dr.add_argument("--min-cutoff", type=float, default=0.3)
+    dr.add_argument("--beta", type=float, default=0.01)
+    dr.add_argument("--out")
+    dr.set_defaults(func=cmd_drift_report)
     return p
 
 

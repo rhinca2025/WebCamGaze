@@ -60,6 +60,7 @@ If you only have a few minutes, `--drift-minutes 0` skips W6.
 .venv\Scripts\python -m webcamgaze validate --camera 0       # one check with the saved calibration
 .venv\Scripts\python -m webcamgaze try --camera 0            # full-screen live gaze dot; Esc to stop
 .venv\Scripts\python -m webcamgaze refit <calibration folder> <validation folder>   # rescore saved runs
+.venv\Scripts\python -m webcamgaze drift-report <calibration folder> <validation folder>...   # what moved between calibration and each check
 ```
 
 Useful options: `--distance-cm 70` if you sit further back, `--screen-px 3440x1440 --screen-cm 93.7x39.2` to state the screen, `--width 1920 --height 1080` for another camera mode, `--no-flash` to skip the screen switch, `--settle 1.5` if the dots move on before your eyes are there.

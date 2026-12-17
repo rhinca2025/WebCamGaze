@@ -152,6 +152,15 @@ def test_calibrate_and_validate_two_cameras(model, frames, tmp_path):
     assert main(["refit", cal["run"], val["run"], "--out", str(out)]) == 0
     assert "camera2" in json.loads(out.read_text())["calibration"]
 
+    # The drift report gives each camera's conditions and every model's error in each check.
+    dr = tmp_path / "drift.json"
+    assert main(["drift-report", cal["run"], val["run"], "--out", str(dr)]) == 0
+    rep = json.loads(dr.read_text())
+    assert [c["camera"] for c in rep["cameras"]] == ["camera 1", "camera 2"]
+    cam = rep["cameras"][0]
+    assert len(cam["conditions"]["checks"]) == 1 and "yaw" in cam["conditions"]["calibration"]
+    assert cam["models"] and all(len(m["checks"]) == 1 and "after_offset_deg" in m["checks"][0] for m in cam["models"])
+
 
 def test_parser_second_camera_options():
     p = build_parser()

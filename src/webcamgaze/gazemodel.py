@@ -276,7 +276,7 @@ def cross_validate(b: np.ndarray, y: np.ndarray, groups: np.ndarray, cand: Candi
     return cross_validate_alphas(b, y, groups, cand, (alpha,), distance_cm)[0]
 
 
-def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: float = 60.0) -> GazeModel:
+def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: float = 60.0, only: tuple[str, ...] | None = None) -> GazeModel:
     """Fit every candidate, keep the one with the lowest cross-validated error.
 
     x: (n, FEATURE_DIM) features of clean frames; y: (n, 2) target angles in
@@ -290,7 +290,7 @@ def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: flo
     best = None
     has_mesh = b.shape[1] > len(BASE_VARS)
     for cand in CANDIDATES:
-        if cand.mesh and not has_mesh:
+        if (cand.mesh and not has_mesh) or (only is not None and cand.name not in only):
             continue
         for alpha, e in zip(ALPHAS, cross_validate_alphas(b, y, groups, cand, ALPHAS, distance_cm)):
             scores[f"{cand.name}@{alpha:g}"] = round(e, 3)
