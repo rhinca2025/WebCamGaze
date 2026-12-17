@@ -1,10 +1,12 @@
 """Where do frames go? Frame rate of one or two cameras under rising load.
 
 Each step opens the cameras afresh and counts the frames they deliver for a
-few seconds: each camera alone, both together, both with face tracking, and
-both with tracking and the full-screen window that a calibration draws. The
-step where the rate drops tells the cause: together means the USB link or the
-camera driver, tracking means the processor, the window means drawing.
+few seconds: each camera alone, both together, both with face tracking, both
+with tracking and a still full-screen window, and both with tracking and the
+calibration dots drawn as a calibration draws them. Each step that loses
+frames against the one before it names a cause: together means the USB link
+or the camera driver, tracking means the processor, a still window means
+having a full-screen window open, and the dots mean redrawing it.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from webcamgaze.bench import _CpuMeter
 from webcamgaze.camera import Camera, CameraConfig
 
 
-def _measure(cams: list, seconds: float, warmup: float, trackers: list | None = None, display=None) -> dict:
+def _measure(cams: list, seconds: float, warmup: float, trackers: list | None = None, display=None, moving: bool = True) -> dict:
     infos = [c.start() for c in cams]
     stop = threading.Event()
     track_ms: list[list[float]] = [[] for _ in cams]
@@ -56,9 +58,17 @@ def _measure(cams: list, seconds: float, warmup: float, trackers: list | None = 
             if base is not None and now - t_base >= seconds:
                 break
             if display is not None:
-                x = (n * 37) % display.w
-                display.target(x, display.h / 2, (n % 30) / 30, False)
-                display.poll(15)
+                if moving:
+                    # As in a timed calibration: a new dot every 2 s, ring shrinking for 1 s, then still.
+                    el = now - start
+                    k = int(el // 2.0)
+                    x = display.w * (0.1 + 0.8 * ((k * 0.37) % 1.0))
+                    y = display.h * (0.2 + 0.6 * ((k * 0.61) % 1.0))
+                    phase = el - 2.0 * k
+                    display.target(x, y, min(1.0, phase), phase >= 1.0)
+                elif n == 0:
+                    display.target(display.w / 2, display.h / 2, 1.0, True)
+                display.poll(10)
                 n += 1
             else:
                 time.sleep(0.05)
@@ -89,21 +99,24 @@ def capture_test(cfgs: list[CameraConfig], seconds: float = 8.0, warmup: float =
         from webcamgaze.tracker import FaceTracker
 
         make_tracker = FaceTracker
-    steps: list[tuple[str, list[int], bool, bool]] = [(f"camera {c.index} alone", [k], False, False) for k, c in enumerate(cfgs)]
+    # (name, camera positions, tracking, window: None, "still" or "dots")
+    steps: list[tuple[str, list[int], bool, str | None]] = [(f"camera {c.index} alone", [k], False, None) for k, c in enumerate(cfgs)]
     both = list(range(len(cfgs)))
     if len(cfgs) > 1:
-        steps.append(("both together", both, False, False))
+        steps.append(("both together", both, False, None))
     label = "both" if len(cfgs) > 1 else f"camera {cfgs[0].index}"
-    steps.append((f"{label} + face tracking", both, True, False))
+    steps.append((f"{label} + face tracking", both, True, None))
     if display_factory is not None:
-        steps.append((f"{label} + tracking + full-screen window", both, True, True))
+        steps.append((f"{label} + tracking + still window", both, True, "still"))
+        steps.append((f"{label} + tracking + calibration dots", both, True, "dots"))
     results = []
-    for name, idx, with_tracking, with_window in steps:
+    for name, idx, with_tracking, window in steps:
         if on_step:
             on_step(name)
         trackers = [make_tracker() for _ in idx] if with_tracking else None
         try:
-            r = _measure([make_camera(cfgs[k]) for k in idx], seconds, warmup, trackers, display_factory() if with_window else None)
+            r = _measure([make_camera(cfgs[k]) for k in idx], seconds, warmup, trackers,
+                         display_factory() if window else None, moving=window == "dots")  # fmt: skip
         except Exception as e:  # noqa: BLE001 - one failing step should not hide the others
             r = {"error": str(e)}
         finally:
@@ -113,22 +126,43 @@ def capture_test(cfgs: list[CameraConfig], seconds: float = 8.0, warmup: float =
     return {"steps": results, "verdict": verdict(results, len(cfgs))}
 
 
+CAUSES = {
+    "together": "running both cameras at once (the USB link or the camera drivers)",
+    "tracking": "face tracking (the processor)",
+    "still window": "having the full-screen window open",
+    "calibration dots": "redrawing the dots",
+    "full-screen window": "the full-screen window",
+}
+
+
+def _cause(step: str) -> str:
+    for key, cause in CAUSES.items():
+        if step.endswith(key):
+            return cause
+    return step
+
+
 def verdict(results: list[dict], n_cams: int, drop: float = 0.85) -> str:
-    """Where the rate first falls below ``drop`` of each camera's rate alone."""
+    """Each step that loses more than 15% of the frames of the step before it, worst first."""
     alone = {}
     for r in results[:n_cams]:
         if "fps" in r:
             alone[r["cameras"][0]] = r["fps"][0]
     if len(alone) < n_cams:
         return "A camera did not deliver frames on its own; check it with wcg cameras."
+    prev = alone
+    losses = []
     for r in results[n_cams:]:
         if "fps" not in r:
             return f"The step '{r['step']}' failed: {r.get('error')}"
-        low = [i for i, f in zip(r["cameras"], r["fps"]) if f < drop * alone[i]]
-        if low:
-            if "window" in r["step"]:
-                return "Frames drop when the full-screen window is drawn: drawing is the bottleneck."
-            if "tracking" in r["step"]:
-                return "Frames drop once face tracking runs: the processor is the bottleneck."
-            return "Frames drop as soon as both cameras run, before any tracking: the USB link or the camera drivers are the bottleneck."
-    return "No step lost more than 15% of frames."
+        now = dict(zip(r["cameras"], r["fps"]))
+        ratio = min(now[i] / prev[i] if prev[i] > 0 else 1.0 for i in now)
+        if ratio < drop:
+            losses.append((ratio, r["step"]))
+        prev = now
+    if not losses:
+        return "No step lost more than 15% of frames."
+    losses.sort()
+    parts = [f"{_cause(step)} costs {round(100 * (1 - ratio))}% of the frames" for ratio, step in losses]
+    parts[0] = parts[0][0].upper() + parts[0][1:]
+    return "; ".join(parts) + "."

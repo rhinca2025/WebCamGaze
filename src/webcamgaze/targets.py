@@ -1,8 +1,9 @@
 """Target grids and the full-screen window that shows them.
 
 The window is plain OpenCV (Apache-2.0), so Phase 1 adds no GUI dependency.
-Drawing runs on the main thread; tracking runs on its own thread (see run.py),
-so redrawing a 3440x1440 canvas never delays a camera frame.
+Drawing runs on the main thread; tracking runs on its own thread (see run.py).
+Even so, redrawing the 3440x1440 canvas many times a second cost camera frames
+on Ron's PC, so a dot is redrawn only when it changes.
 """
 
 from __future__ import annotations
@@ -100,6 +101,9 @@ class OpenCvDisplay:
         self.rect: list[int] | None = None  # where the window really landed, for the run record
         self._clicked = False
         self.rec_mark: str | None = None  # e.g. "REC Beam": red dot and label top-left while gaze is recorded
+        self.ring_hz = 15.0  # most redraws per second while a dot's ring shrinks
+        self._last_target: tuple | None = None
+        self._t_drawn = 0.0
 
     def open(self) -> None:
         import cv2
@@ -139,20 +143,31 @@ class OpenCvDisplay:
             y += step
 
     def message(self, lines: list[str], level: int = 40) -> None:
+        self._last_target = None
         self.canvas[:] = level
         self._text(lines)
         self._show()
 
     def fill(self, level: int) -> None:
+        self._last_target = None
         self.canvas[:] = level
         self._show()
 
     def target(self, x: float, y: float, progress: float, sampling: bool) -> None:
         cv2 = self._cv2
-        self.canvas[:] = 40
         c = (int(round(x)), int(round(y)))
+        r = 0 if sampling else int(14 + 70 * (1.0 - progress))
+        now = time.perf_counter()
+        last = self._last_target
+        if last is not None and last[0] == c and last[2] == sampling:
+            # Same dot: redraw only when the shrinking ring has moved and enough time has passed. Each
+            # redraw of a full-screen picture cost camera frames on Ron's PC (capture test, 2026-12-17).
+            if last[1] == r or now - self._t_drawn < 1.0 / self.ring_hz:
+                return
+        self._last_target = (c, r, sampling)
+        self._t_drawn = now
+        self.canvas[:] = 40
         if not sampling:
-            r = int(14 + 70 * (1.0 - progress))
             cv2.circle(self.canvas, c, r, (230, 230, 230), 4, cv2.LINE_AA)
         cv2.circle(self.canvas, c, 14, (60, 60, 235), -1, cv2.LINE_AA)
         cv2.circle(self.canvas, c, 3, (255, 255, 255), -1, cv2.LINE_AA)
@@ -160,6 +175,7 @@ class OpenCvDisplay:
 
     def dot(self, points, lines) -> None:
         cv2 = self._cv2
+        self._last_target = None
         self.canvas[:] = 40
         for gx in range(1, 6):
             cv2.line(self.canvas, (gx * self.w // 6, 0), (gx * self.w // 6, self.h), (60, 60, 60), 1)

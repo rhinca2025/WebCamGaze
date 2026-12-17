@@ -32,7 +32,8 @@ def test_capture_test_runs_every_step():
     r = capture_test([CameraConfig(index=1), CameraConfig(index=0)], seconds=0.6, warmup=0.2, display_factory=display,
                      make_camera=lambda cfg: FakeCamera(frames, fps=30), make_tracker=SlowTracker)  # fmt: skip
     names = [s["step"] for s in r["steps"]]
-    assert names == ["camera 1 alone", "camera 0 alone", "both together", "both + face tracking", "both + tracking + full-screen window"]
+    assert names == ["camera 1 alone", "camera 0 alone", "both together", "both + face tracking", "both + tracking + still window",
+                     "both + tracking + calibration dots"]
     for s in r["steps"]:
         assert "error" not in s, s
         assert all(f > 15 for f in s["fps"])
@@ -40,14 +41,52 @@ def test_capture_test_runs_every_step():
     assert r["verdict"].startswith("No step")
 
 
-def test_verdicts_name_the_bottleneck():
-    alone = [{"step": "camera 1 alone", "cameras": [1], "fps": [30.0]}, {"step": "camera 0 alone", "cameras": [0], "fps": [30.0]}]
+def test_verdicts_name_each_loss_worst_first():
+    alone = [{"step": "camera 1 alone", "cameras": [1], "fps": [30.0]}, {"step": "camera 0 alone", "cameras": [0], "fps": [30.1]}]
     usb = alone + [{"step": "both together", "cameras": [1, 0], "fps": [15.0, 29.0]}]
     assert "USB" in verdict(usb, 2)
     cpu = alone + [{"step": "both together", "cameras": [1, 0], "fps": [30.0, 29.0]},
                    {"step": "both + face tracking", "cameras": [1, 0], "fps": [12.0, 20.0]}]  # fmt: skip
     assert "processor" in verdict(cpu, 2)
-    win = cpu[:3] + [{"step": "both + face tracking", "cameras": [1, 0], "fps": [29.0, 29.0]},
-                     {"step": "both + tracking + full-screen window", "cameras": [1, 0], "fps": [9.0, 14.0]}]  # fmt: skip
-    assert "drawing" in verdict(win, 2)
+    # Ron's result on 2026-12-17: both lost frames together, and far more with the window.
+    ron = alone + [{"step": "both together", "cameras": [1, 0], "fps": [14.8, 19.4]},
+                   {"step": "both + face tracking", "cameras": [1, 0], "fps": [14.9, 19.7]},
+                   {"step": "both + tracking + full-screen window", "cameras": [1, 0], "fps": [2.1, 3.7]}]  # fmt: skip
+    v = verdict(ron, 2)
+    assert v.startswith("The full-screen window costs 86%") and "USB" in v and "processor" not in v
+    dots = alone[:1] + [{"step": "camera 1 + face tracking", "cameras": [1], "fps": [29.0]},
+                        {"step": "camera 1 + tracking + still window", "cameras": [1], "fps": [28.0]},
+                        {"step": "camera 1 + tracking + calibration dots", "cameras": [1], "fps": [14.0]}]  # fmt: skip
+    assert verdict(dots, 1).startswith("Redrawing the dots costs 50%")
+    assert verdict(alone + [{"step": "both together", "cameras": [1, 0], "fps": [29.0, 29.0]}], 2).startswith("No step")
     assert build_parser().parse_args(["capture-test", "--camera", "1", "--camera2", "0"]).seconds == 8.0
+
+
+def test_dot_is_redrawn_only_when_it_changes(monkeypatch):
+    from webcamgaze import targets
+
+    shown = []
+    d = targets.OpenCvDisplay(ScreenGeometry())
+
+    class CV:
+        LINE_AA = 16
+
+        def circle(self, *a, **k):
+            pass
+
+        def imshow(self, name, img):
+            shown.append(1)
+
+    d._cv2 = CV()
+    t = [0.0]
+    monkeypatch.setattr(targets.time, "perf_counter", lambda: t[0])
+    for i in range(100):  # 1 s of shrinking ring at 100 calls a second, then 1 s still
+        t[0] = i / 100
+        d.target(500, 500, i / 100, False)
+    ring = len(shown)
+    for i in range(100):
+        t[0] = 1 + i / 100
+        d.target(500, 500, 1.0, True)
+    assert 14 <= ring <= 17 and len(shown) == ring + 1
+    d.target(900, 500, 0.0, False)  # a new dot shows at once
+    assert len(shown) == ring + 2
