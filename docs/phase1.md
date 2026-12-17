@@ -82,6 +82,8 @@ Add `--size2 1280x720` if the second camera runs at a different size. Each camer
 
 The summary adds a "Camera 2" line (its model, cross-validated error, eye width, frame rate and the weights) and an "Alone" line with each camera's own centre, outer and jitter scores on the same check, so it shows whether the second camera helps. The second camera's frames are saved in a `camera2` folder inside each run, and `refit` rescores both. `validate` and `try` use the second camera automatically after a two-camera calibration.
 
+Two trackers need roughly twice the CPU, and two 1080p streams may be more than one USB controller carries. `wcg capture-test --camera 1 --camera2 0 --width 1920 --height 1080` measures each camera's frame rate alone, both together, both with face tracking, and with the full-screen window as well (about 45 s), and says at which step frames are lost.
+
 Two trackers need roughly twice the CPU. Put the cameras on separate USB ports, and check `fps` and `tracker p50` on both lines: if either falls well below 30 fps, try a smaller `--size2`.
 
 ## What is saved

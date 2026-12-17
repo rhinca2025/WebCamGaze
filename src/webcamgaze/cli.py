@@ -120,6 +120,33 @@ def _snapshot(cfg, folder: Path, warmup: int = 15) -> Path | str:
     return path
 
 
+def cmd_capture_test(a) -> int:
+    from webcamgaze.camera import CameraConfig
+    from webcamgaze.captest import capture_test
+    from webcamgaze.targets import OpenCvDisplay
+
+    cfgs = [CameraConfig(a.camera, a.width, a.height, a.fps, a.backend, a.fourcc)]
+    if a.camera2 is not None:
+        if a.camera2 == a.camera:
+            raise RuntimeError("--camera2 must be a different camera from --camera")
+        w2, h2 = _size(a.size2) if a.size2 else (a.width, a.height)
+        cfgs.append(CameraConfig(a.camera2, w2, h2, a.fps, a.backend, a.fourcc))
+    geom = _geom(a) if not a.no_window else None
+    print(f"About {len(cfgs) + 3} steps of {a.seconds:g} s each. Sit in front of the cameras; a moving dot shows in the last step.")
+    r = capture_test(cfgs, seconds=a.seconds, display_factory=None if a.no_window else (lambda: OpenCvDisplay(geom)),
+                     on_step=lambda name: print(f"  {name} ...", flush=True))  # fmt: skip
+    print("\n================ Capture test (send this back) ================")
+    for st in r["steps"]:
+        if "error" in st:
+            print(f"{st['step']}: error {st['error']}")
+            continue
+        extra = f" | tracker p50 {st['tracker_ms_p50']} ms" if "tracker_ms_p50" in st else ""
+        print(f"{st['step']}: fps {st['fps']} | CPU {st['cpu']['pct_of_machine']}% of machine{extra} | {', '.join(st['formats'])}")
+    print(f"Verdict: {r['verdict']}")
+    print(f"Saved {_save(r, 'capture-test', a.out)}")
+    return 0
+
+
 def cmd_cameras(a) -> int:
     from webcamgaze import sysinfo
     from webcamgaze.camera import CameraConfig, probe_mode
@@ -746,6 +773,17 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--snapshot", action="store_true", help="save one picture from each camera, labelled with its index, to tell them apart")
     c.add_argument("--out")
     c.set_defaults(func=cmd_cameras)
+
+    ct = sub.add_parser("capture-test", help="frame rate of one or two cameras alone, together, with tracking and with the window")
+    _camera_args(ct)
+    _second_camera_args(ct)
+    ct.add_argument("--seconds", type=float, default=8.0, help="seconds measured per step (default 8)")
+    ct.add_argument("--no-window", action="store_true", help="skip the step with the full-screen window")
+    ct.add_argument("--distance-cm", type=float, default=60.0)
+    ct.add_argument("--screen-px")
+    ct.add_argument("--screen-cm")
+    ct.add_argument("--out")
+    ct.set_defaults(func=cmd_capture_test)
 
     b = sub.add_parser("bench", help="gate W1")
     _camera_args(b)
