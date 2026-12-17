@@ -311,7 +311,9 @@ def live_view(session: LiveSession, seconds: float | None = None) -> dict:
 
 def refit(cal_folder: Path, val_folders: list[Path], geom: ScreenGeometry | None, params: OneEuroParams) -> dict:
     """Fit again from a saved calibration run and score saved validation runs, offline."""
+    t0 = time.perf_counter()
     cal = RunData.load(cal_folder)
+    load_s = round(time.perf_counter() - t0, 2)
     geom = geom or ScreenGeometry.from_dict(cal.meta["screen"])
     if cal.second is not None:
         models, weights, reports = fit_dual(cal, geom)
@@ -319,7 +321,7 @@ def refit(cal_folder: Path, val_folders: list[Path], geom: ScreenGeometry | None
         report = {**reports["camera1"], "camera2": reports["camera2"], "weights": weights}
     else:
         model, report = fit_from_run(cal, geom)
-    out = {"calibration": {"run": str(cal_folder), **report, "cv_scores": model.info["cv_scores"]}, "validations": []}
+    out = {"calibration": {"run": str(cal_folder), **report, "cv_scores": model.info["cv_scores"], "load_s": load_s}, "validations": []}
     results = []
     for vf in val_folders:
         run = RunData.load(vf)

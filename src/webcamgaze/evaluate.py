@@ -16,6 +16,7 @@ sampling window), and never on blink frames.
 from __future__ import annotations
 
 import math
+import time
 
 import numpy as np
 
@@ -67,13 +68,16 @@ def eye_width_px(run: RunData) -> float:
 
 
 def fit_from_run(run: RunData, geom: ScreenGeometry) -> tuple[GazeModel, dict]:
+    t0 = time.perf_counter()
     feats, face = run.features()
+    t1 = time.perf_counter()
     lab = _window_labels(run)
     use = face & (lab >= 0)
     x, g = feats[use], lab[use]
     keep = clean_samples(x, g)
     angles = target_angles(run, geom)
     model = fit_model(x[keep], angles[g[keep]], g[keep], geom.distance_cm)
+    t2 = time.perf_counter()
     report = {
         "frames_total": len(run.frames),
         "frames_in_windows": int((lab >= 0).sum()),
@@ -84,6 +88,7 @@ def fit_from_run(run: RunData, geom: ScreenGeometry) -> tuple[GazeModel, dict]:
         "alpha": model.alpha,
         "cv_median_deg": model.info["cv_median_deg"],
         "fit_median_deg": model.info["fit_median_deg"],
+        "seconds": {"features": _r(t1 - t0, 2), "fit": _r(t2 - t1, 2)},
     }
     return model, report
 

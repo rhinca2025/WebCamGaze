@@ -608,6 +608,9 @@ def cmd_refit(a) -> int:
     r = refit(Path(a.calibration), [Path(v) for v in a.validation], None, params)
     print(f"Fitted and scored in {time.perf_counter() - t0:.1f} s")
     c = r["calibration"]
+    parts = [c.get("seconds", {})] + ([c["camera2"].get("seconds", {})] if c.get("camera2") else [])
+    print(f"  loading {c.get('load_s')} s; " + "; ".join(f"camera {k + 1}: features {p.get('features')} s, fit {p.get('fit')} s"
+                                                       for k, p in enumerate(parts)))  # fmt: skip
     print(f"Calibration: model {c['model']} alpha {c['alpha']:g}, cross-validated {c['cv_median_deg']} deg, frames {c['frames_used']}")
     if c.get("camera2"):
         c2 = c["camera2"]
