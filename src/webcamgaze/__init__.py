@@ -6,4 +6,4 @@ Phase 1: per-user calibration, One Euro filtering and the accuracy, jitter,
 latency and drift checks (gates W3 to W6).
 """
 
-__version__ = "0.2.11"
+__version__ = "0.2.12"

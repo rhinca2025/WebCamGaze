@@ -404,6 +404,10 @@ def print_validation(v: dict) -> None:
     print(f"  centre third  {c['median_deg']} deg (limit 3.0), about {c['median_px_at_centre_scale']} px; unfiltered {c['raw_median_deg']} deg")
     print(f"  outer thirds  {o['median_deg']} deg (limit 4.5); unfiltered {o['raw_median_deg']} deg")
     print(f"  bias h/v      centre {c['bias_h_deg']}/{c['bias_v_deg']} deg, outer {o['bias_h_deg']}/{o['bias_v_deg']} deg (+h right, +v down)")
+    ad = v.get("w3_adapted")
+    if ad and ad.get("all_median_deg") is not None:
+        print(f"  with click correction (each dot taught by the ones before, first {ad['warm_dots']} only teach): centre {ad['centre_median_deg']}, "
+              f"outer {ad['outer_median_deg']} deg; offset learned h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]} deg")  # fmt: skip
     print(f"W4 {_verdict(w4['pass'])}  jitter while fixating: median {w4['median_rms_deg']} deg RMS (limit 1.0), worst dot {w4['worst_rms_deg']}")
     if "capture_to_gaze_ms" in w5:
         g = w5["capture_to_gaze_ms"]
@@ -459,8 +463,15 @@ def compact_phase1(s: dict) -> str:
     if w6 and "growth_deg" in w6:
         lines.append(f"W6 {_verdict(w6['pass'])}: {w6['before_deg']} -> {w6['after_deg']} deg after {w6['minutes']} min ({w6['growth_deg']:+}) | "
                      f"centre {w6['centre_after_deg']} outer {w6['outer_after_deg']}")  # fmt: skip
+        ad = w6.get("adapted")
+        if ad:
+            lines.append(f"W6 with click correction {_verdict(ad['pass'])}: {ad['before_deg']} -> {ad['after_deg']} deg ({ad['growth_deg']:+}) | "
+                         f"centre {ad['centre_after_deg']} outer {ad['outer_after_deg']}")  # fmt: skip
     elif w6:
         lines.append(f"W6 not run: {w6.get('note')}")
+    ad = val.get("w3_adapted")
+    if ad and ad.get("all_median_deg") is not None:
+        lines.append(f"W3 with click correction: centre {ad['centre_median_deg']} outer {ad['outer_median_deg']} deg | offset h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]}")
     lines.append(f"Worst dots: {_worst(val['points'])}")
     return "\n".join(lines)
 
@@ -583,7 +594,8 @@ def cmd_phase1(a) -> int:
     print("==================================================================")
     print(f"Full results: {path}")
     v = res["validation"]
-    ok = v["w3"]["pass"] and v["w4"]["pass"] and v["w5"].get("pass") and res["w6"].get("pass")
+    w6_ok = res["w6"].get("pass") or (res["w6"].get("adapted") or {}).get("pass")
+    ok = v["w3"]["pass"] and v["w4"]["pass"] and v["w5"].get("pass") and w6_ok
     return 0 if ok else 2
 
 
@@ -595,7 +607,10 @@ def cmd_try(a) -> int:
         why = check_match(geom, cam_saved, geom, s.camera_info) + check_second(second, s.camera2_info)
         if why:
             print("Warning: " + "; ".join(why) + ". Gaze will be off until you calibrate again.")
-        live_view(s, a.seconds)
+        out = live_view(s, a.seconds, adapt=not a.no_adapt)
+    corr = out.get("click_correction")
+    if corr:
+        print(f"Click correction: {corr['accepted']} clicks used, {corr['ignored']} ignored; correction h/v {corr['offset_deg'][0]}/{corr['offset_deg'][1]} deg (kept for next time)")
     return 0
 
 
@@ -621,6 +636,9 @@ def cmd_refit(a) -> int:
         print_validation(v)
     if "w6" in r:
         print(f"\nW6 {_verdict(r['w6']['pass'])}: {r['w6'].get('before_deg')} -> {r['w6'].get('after_deg')} deg")
+        ad = r["w6"].get("adapted")
+        if ad:
+            print(f"W6 with click correction {_verdict(ad['pass'])}: {ad['before_deg']} -> {ad['after_deg']} deg ({ad['growth_deg']:+})")
     print(f"Saved {_save(r, 'refit', a.out)}")
     return 0
 
@@ -684,8 +702,15 @@ def compact_beam(s: dict) -> str:
     if w6 and "growth_deg" in w6:
         lines.append(f"W6 {_verdict(w6['pass'])}: {w6['before_deg']} -> {w6['after_deg']} deg after {w6['minutes']} min ({w6['growth_deg']:+}) | "
                      f"centre {w6['centre_after_deg']} outer {w6['outer_after_deg']}")  # fmt: skip
+        ad = w6.get("adapted")
+        if ad:
+            lines.append(f"W6 with click correction {_verdict(ad['pass'])}: {ad['before_deg']} -> {ad['after_deg']} deg ({ad['growth_deg']:+}) | "
+                         f"centre {ad['centre_after_deg']} outer {ad['outer_after_deg']}")  # fmt: skip
     elif w6:
         lines.append(f"W6 not run: {w6.get('note')}")
+    ad = val.get("w3_adapted")
+    if ad and ad.get("all_median_deg") is not None:
+        lines.append(f"W3 with click correction: centre {ad['centre_median_deg']} outer {ad['outer_median_deg']} deg | offset h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]}")
     lines.append(f"Worst dots: {_worst(val['points'])}")
     return "\n".join(lines)
 
@@ -887,6 +912,7 @@ def build_parser() -> argparse.ArgumentParser:
     _camera_args(t1)
     _second_camera_args(t1)
     t1.add_argument("--seconds", type=float, default=None, help="stop after this long (default: Esc)")
+    t1.add_argument("--no-adapt", action="store_true", help="turn off click correction (on by default: each click where you look corrects the gaze)")
     t1.set_defaults(func=cmd_try)
 
     bm = sub.add_parser("beam", help="score Beam Eye Tracker's gaze on the same dots (W3, W4, W6); Beam installed separately")

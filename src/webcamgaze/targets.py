@@ -100,6 +100,7 @@ class OpenCvDisplay:
         self._cv2 = None
         self.rect: list[int] | None = None  # where the window really landed, for the run record
         self._clicked = False
+        self.on_click = None  # called with screen (x, y) on each left click in the window
         self.rec_mark: str | None = None  # e.g. "REC Beam": red dot and label top-left while gaze is recorded
         self.ring_hz = 15.0  # most redraws per second while a dot's ring shrinks
         self._last_target: tuple | None = None
@@ -189,6 +190,9 @@ class OpenCvDisplay:
     def _on_mouse(self, event, x, y, flags, param) -> None:
         if event == self._cv2.EVENT_LBUTTONDOWN:
             self._clicked = True
+            if self.on_click is not None:
+                ox, oy = (self.rect[0], self.rect[1]) if self.rect else (0, 0)
+                self.on_click(float(x + ox), float(y + oy))
 
     def poll(self, wait_ms: int = 1) -> int:
         """Key code (0-255; 255 means none), or CLICK if the left button was pressed and no key was."""

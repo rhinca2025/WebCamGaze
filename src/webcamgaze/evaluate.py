@@ -199,6 +199,7 @@ def evaluate_dual(run: RunData, models: tuple[GazeModel, GazeModel], weights: li
     assert run.second is not None
     raw, filt, valid = predict_dual(run, models, weights, params)
     out = score_gaze(run, geom, raw, filt, valid)
+    out["w3_adapted"] = adapted_w3(run, geom, filt, valid)
     out["w5"] = latency(run)
     out["w5"]["dot_arrival_ms"] = dot_arrival(run, geom, filt, valid)
     if run.meta.get("flash"):
@@ -223,6 +224,7 @@ def _jitter(hv: np.ndarray) -> float:
 def evaluate_run(run: RunData, model: GazeModel, geom: ScreenGeometry, params: OneEuroParams | None = None) -> dict:
     raw, filt, valid = predict_run(run, model, params)
     out = score_gaze(run, geom, raw, filt, valid)
+    out["w3_adapted"] = adapted_w3(run, geom, filt, valid)
     out["w5"] = latency(run)
     out["w5"]["dot_arrival_ms"] = dot_arrival(run, geom, filt, valid)
     if run.meta.get("flash"):
@@ -418,6 +420,44 @@ def flash_latency(run: RunData) -> dict:
     return {"measured": True, "switches": len(d), "screen_to_frame_ms": {"p50": _r(np.median(d)), "max": _r(d.max())}}
 
 
+def adapted_w3(run: RunData, geom: ScreenGeometry, filt: np.ndarray, valid: np.ndarray, warm: int = 3) -> dict:
+    """W3 as click correction would leave it, treating each dot as a click.
+
+    Dots are taken in the order shown. Each is scored with the correction
+    learned from the dots before it (adapt.ClickOffset), then teaches it with its
+    own mean error. The first ``warm`` dots only teach, as the first clicks of a
+    session would.
+    """
+    from webcamgaze.adapt import ClickOffset
+
+    off = ClickOffset()
+    lab = _window_labels(run)
+    angles = target_angles(run, geom)
+    pooled: dict[str, list] = {"centre": [], "outer": []}
+    for k, tg in enumerate(run.targets):
+        m = (lab == k) & valid
+        if not m.any():
+            continue
+        if k >= warm:
+            corr = filt[m] - off.offset
+            pooled[geom.region(tg["x"])].append(angular_errors(corr, np.repeat(angles[k][None, :], int(m.sum()), 0), geom.distance_cm))
+        off.update(np.mean(filt[m], axis=0) - angles[k])
+
+    def med(lst):
+        return _r(float(np.median(np.concatenate(lst)))) if lst else None
+
+    c, o = med(pooled["centre"]), med(pooled["outer"])
+    return {
+        "pass": bool(c is not None and c <= W3_CENTRE_DEG and o is not None and o <= W3_OUTER_DEG),
+        "all_median_deg": med(pooled["centre"] + pooled["outer"]),
+        "centre_median_deg": c,
+        "outer_median_deg": o,
+        "dots_scored": sum(len(x) for x in pooled.values()),
+        "warm_dots": warm,
+        "offset_deg": [_r(float(x)) for x in off.offset],
+    }
+
+
 def drift(before: dict, after: dict, minutes: float) -> dict:
     b, a = before["w3"]["all_median_deg"], after["w3"]["all_median_deg"]
     if b is None or a is None:
@@ -432,7 +472,17 @@ def drift(before: dict, after: dict, minutes: float) -> dict:
         "centre_after_deg": after["w3"]["centre"]["median_deg"],
         "outer_after_deg": after["w3"]["outer"]["median_deg"],
         "limit_deg": W6_DRIFT_DEG,
+        **_adapted_drift(before, after),
     }
+
+
+def _adapted_drift(before: dict, after: dict) -> dict:
+    """W6 with click correction on: the growth in the corrected error between the checks."""
+    b, a = (before.get("w3_adapted") or {}).get("all_median_deg"), (after.get("w3_adapted") or {}).get("all_median_deg")
+    if b is None or a is None:
+        return {}
+    return {"adapted": {"pass": bool(a - b <= W6_DRIFT_DEG), "before_deg": b, "after_deg": a, "growth_deg": _r(a - b),
+                        "centre_after_deg": after["w3_adapted"]["centre_median_deg"], "outer_after_deg": after["w3_adapted"]["outer_median_deg"]}}  # fmt: skip
 
 
 POSE_VARS = ("yaw", "pitch", "roll", "tx", "ty", "tz", "ear")

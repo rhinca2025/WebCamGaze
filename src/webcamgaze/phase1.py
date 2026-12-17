@@ -23,6 +23,7 @@ from webcamgaze.screen import ScreenGeometry, windows_scale_percent
 from webcamgaze.targets import HEAD_MOVES, Aborted, Display, OpenCvDisplay, calibration_targets, head_move_targets, validation_targets
 
 CALIBRATION_FILE = "calibration.json"
+CLICK_OFFSET_FILE = "click-offset.json"  # click correction learned on top of calibration.json
 
 
 def fit_while_showing(display: Display, work: Callable, log: Callable[[str], None] = print, watchdog_s: float = 120.0):
@@ -95,6 +96,7 @@ def save_active(model: GazeModel, geom: ScreenGeometry, camera: dict, params: On
         m2, cam2, weights = second
         doc["second_camera"] = {"camera": {k: cam2.get(k) for k in CAMERA_KEYS}, "model": m2.to_dict(), "weights": weights}
     path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    (data_home() / CLICK_OFFSET_FILE).unlink(missing_ok=True)  # a new calibration starts with no correction
     return path
 
 
@@ -285,28 +287,67 @@ def open_session(cfg: CameraConfig, geom: ScreenGeometry, estimator, display: Di
     return LiveSession(cam, display or OpenCvDisplay(geom), estimator, tracker, cam2=cam2)
 
 
-def live_view(session: LiveSession, seconds: float | None = None) -> dict:
-    """Full-screen view of the live gaze point (red) and the unfiltered estimate (grey)."""
+def start_click_correction(est, geom: ScreenGeometry, display: Display | None = None, offset_file: Path | None = None):
+    """Attach click correction to a live estimator; returns (adapter, click poller or None).
+
+    On Windows every left click anywhere on the screen teaches it. Elsewhere only
+    clicks in our own window do (display.on_click). The correction starts from
+    the one saved for the current calibration, if any.
+    """
+    from webcamgaze.adapt import ClickAdapter, GlobalClicks
+
+    offset_file = offset_file or data_home() / CLICK_OFFSET_FILE
+    adapter = ClickAdapter(geom, ClickAdapter.load_offset(offset_file))
+    est.adapter = adapter
+    poller = None
+    if GlobalClicks.available():
+        poller = GlobalClicks(adapter.click)
+        poller.start()
+    elif display is not None and hasattr(display, "on_click"):
+        display.on_click = adapter.click
+    return adapter, poller
+
+
+def stop_click_correction(adapter, poller, offset_file: Path | None = None) -> dict:
+    if poller is not None:
+        poller.stop()
+    adapter.save(offset_file or data_home() / CLICK_OFFSET_FILE)
+    return {**adapter.offset.to_dict(), "clicks": len(adapter.clicks)}
+
+
+def live_view(session: LiveSession, seconds: float | None = None, adapt: bool = True) -> dict:
+    """Full-screen view of the live gaze point (red), corrected by your clicks unless adapt is False."""
     loop = session.loop
     assert loop is not None and session.estimator is not None
     est = session.estimator
+    adapter, poller = start_click_correction(est, est.geom, session.display) if adapt else (None, None)
     start = time.perf_counter()
     n = 0
-    while seconds is None or time.perf_counter() - start < seconds:
-        rec = loop.latest
-        pts = []
-        line = "Looking for your face ..."
-        if rec is not None and rec.face and rec.gaze is not None:
-            pts.append((rec.gaze[0], rec.gaze[1], (60, 60, 235), 18))
-            pts.append((rec.gaze[0], rec.gaze[1], (200, 200, 200), 115))  # 3 deg circle at centre scale
-            line = "Red dot: your gaze. Circle: 3 degrees. Esc to stop." + ("  (blink)" if rec.blink else "")
-        session.display.dot(pts, [line])
-        n += 1
-        if session.display.poll(15) == 27:
-            break
-        if loop.error:
-            raise RuntimeError(f"tracking stopped: {loop.error}")
-    return {"frames_drawn": n, "estimator": est.model.candidate}
+    try:
+        while seconds is None or time.perf_counter() - start < seconds:
+            rec = loop.latest
+            pts = []
+            line = "Looking for your face ..."
+            if rec is not None and rec.face and rec.gaze is not None:
+                pts.append((rec.gaze[0], rec.gaze[1], (60, 60, 235), 18))
+                pts.append((rec.gaze[0], rec.gaze[1], (200, 200, 200), 115))  # 3 deg circle at centre scale
+                line = "Red dot: your gaze. Circle: 3 degrees. Esc to stop." + ("  (blink)" if rec.blink else "")
+            lines = [line]
+            if adapter is not None:
+                o = adapter.offset
+                lines.append(f"Click where you look to correct it: {o.accepted} clicks used, {o.ignored} ignored, "
+                             f"correction {o.offset[0]:+.1f}/{o.offset[1]:+.1f} deg")  # fmt: skip
+            session.display.dot(pts, lines)
+            n += 1
+            if session.display.poll(15) == 27:
+                break
+            if loop.error:
+                raise RuntimeError(f"tracking stopped: {loop.error}")
+    finally:
+        corr = stop_click_correction(adapter, poller) if adapter is not None else None
+        if adapter is not None:
+            est.adapter = None
+    return {"frames_drawn": n, "estimator": est.model.candidate, "click_correction": corr}
 
 
 def refit(cal_folder: Path, val_folders: list[Path], geom: ScreenGeometry | None, params: OneEuroParams) -> dict:

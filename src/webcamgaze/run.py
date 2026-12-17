@@ -82,12 +82,13 @@ class GazeEstimator:
         self.filter = OneEuro2D(params)
         self.hold = BlinkHold()
         self.last: tuple[float, float, float, float] | None = None  # x, y, h, v
+        self.adapter = None  # adapt.ClickAdapter: sees the gaze before correction, then corrects it
 
     def update(self, feats: np.ndarray, t_s: float) -> tuple[tuple[float, float, float, float] | None, bool]:
         if self.hold(self.model.is_blink(feats), t_s):
             return self.last, True
         h, v = self.model.predict_one(feats)
-        hf, vf = self.filter(h, v, t_s)
+        hf, vf = _corrected(self.adapter, *self.filter(h, v, t_s))
         x, y = self.geom.to_px(hf, vf)
         self.last = (x, y, hf, vf)
         return self.last, False
@@ -96,6 +97,13 @@ class GazeEstimator:
         self.filter.reset()
         self.hold.reset()
         self.last = None
+
+
+def _corrected(adapter, h: float, v: float) -> tuple[float, float]:
+    if adapter is None:
+        return h, v
+    adapter.observe(h, v)
+    return adapter.apply(h, v)
 
 
 def fusion_weights(cv_deg: list[float]) -> list[float]:
@@ -135,6 +143,7 @@ class DualEstimator:
         self._second: tuple[float, tuple[float, float] | None] | None = None  # (t_s, estimate)
         self._lock = threading.Lock()
         self.model = models[0]  # for code that reports the primary model
+        self.adapter = None  # adapt.ClickAdapter, as for GazeEstimator
 
     def _estimate(self, k: int, feats: np.ndarray, t_s: float) -> tuple[float, float] | None:
         m = self.models[k]
@@ -153,7 +162,7 @@ class DualEstimator:
         hv = fuse([first, second], self.weights)
         if hv is None:
             return self.last, True
-        hf, vf = self.filter(hv[0], hv[1], t_s)
+        hf, vf = _corrected(self.adapter, *self.filter(hv[0], hv[1], t_s))
         x, y = self.geom.to_px(hf, vf)
         self.last = (x, y, hf, vf)
         return self.last, False
