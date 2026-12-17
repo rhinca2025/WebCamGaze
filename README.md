@@ -40,6 +40,8 @@ See [docs/phase1.md](docs/phase1.md). In short, from the same folder:
 
 It shows 28 calibration dots and four rounds of 9 with your head held turned, then 21 check dots, waits 15 minutes while you use the PC, checks again, and prints a summary to send back.
 
+With a second webcam, add `--camera2 1`: each camera is calibrated on the same dots and their estimates are averaged, weighted by accuracy, which steadies the point. See [Two cameras](docs/phase1.md#two-cameras).
+
 ## Beam Eye Tracker (optional)
 
 Our own webcam calibration didn't hold 3° once the head settled differently, so the plan's fallback is a commercial gaze source behind the same interface. `wcg beam` scores Beam Eye Tracker's gaze point on the same check dots. Beam and its SDK are Eyeware's proprietary software, installed by each user under Eyeware's licence and not included here; Beam is not a medical device. See [docs/beam.md](docs/beam.md).

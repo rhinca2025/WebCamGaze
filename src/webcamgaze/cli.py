@@ -41,10 +41,35 @@ def _camera_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--fourcc", default="MJPG", help="pixel format to ask for; '' to leave the default")
 
 
+def _second_camera_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--camera2", type=int, default=None, help="second camera's index: track with both cameras and average their gaze")
+    p.add_argument("--size2", help="second camera's WIDTHxHEIGHT (default: the same as --width and --height)")
+
+
 def _cfg(a):
     from webcamgaze.camera import CameraConfig
 
     return CameraConfig(a.camera, a.width, a.height, a.fps, a.backend, a.fourcc)
+
+
+def _cfg2(a, saved: dict | None = None):
+    """The second camera's config: from --camera2 (and --size2), else from a two-camera calibration."""
+    from webcamgaze.camera import CameraConfig
+
+    index = getattr(a, "camera2", None)
+    if index is None and saved is not None:
+        index = saved.get("index")
+    if index is None:
+        return None
+    if getattr(a, "size2", None):
+        w, h = _size(a.size2)
+    elif getattr(a, "camera2", None) is None and saved is not None:
+        w, h = saved.get("width") or a.width, saved.get("height") or a.height
+    else:
+        w, h = a.width, a.height
+    if index == a.camera:
+        raise RuntimeError("--camera2 must be a different camera from --camera")
+    return CameraConfig(index, w, h, a.fps, a.backend, a.fourcc)
 
 
 def _save(result: dict, name: str, out: str | None) -> Path:
@@ -290,7 +315,7 @@ def _timing(a):
     return Timing(settle_s=a.settle, sample_s=a.sample)
 
 
-def _describe_setup(geom, cam: dict | None = None) -> str:
+def _describe_setup(geom, cam: dict | None = None, cam2: dict | None = None) -> str:
     from webcamgaze.screen import windows_scale_percent
 
     scale = windows_scale_percent()
@@ -302,6 +327,8 @@ def _describe_setup(geom, cam: dict | None = None) -> str:
         s += f", Windows scaling {scale}%"
     if cam:
         s += f" | camera {cam.get('width')}x{cam.get('height')} {cam.get('fourcc')} via {cam.get('backend')}"
+    if cam2:
+        s += f" | camera 2 (index {cam2.get('index')}) {cam2.get('width')}x{cam2.get('height')} {cam2.get('fourcc')}"
     return s
 
 
@@ -321,6 +348,12 @@ def print_validation(v: dict) -> None:
         print(f"  screen change to camera frame: median {fl['screen_to_frame_ms']['p50']} ms (display plus camera delay, not in W5)")
     elif fl:
         print(f"  screen-flash timing: {fl.get('note')}")
+    cams = v.get("cameras")
+    if cams:
+        print(f"Two cameras, weights {cams['weights'][0]:.2f}/{cams['weights'][1]:.2f}. Each camera alone, for comparison:")
+        for name, key in (("camera 1", "camera1_alone"), ("camera 2", "camera2_alone")):
+            c1 = cams[key]
+            print(f"  {name}  centre {c1['centre_deg']} deg, outer {c1['outer_deg']} deg, jitter {c1['jitter_deg']} deg")
 
 
 def _worst(points: list[dict], n: int = 3) -> str:
@@ -348,6 +381,15 @@ def compact_phase1(s: dict) -> str:
         f"{w5.get('tracker_ms', {}).get('p50')}/{w5.get('tracker_ms', {}).get('p95')} ms | {w5.get('fps')} fps | "
         f"screen to frame p50 {fl.get('screen_to_frame_ms', {}).get('p50')} ms | dot reached p50 {w5.get('dot_arrival_ms', {}).get('p50')} ms",
     ]
+    c2 = cal.get("camera2")
+    if c2:
+        cams = val.get("cameras", {})
+        a1, a2 = cams.get("camera1_alone", {}), cams.get("camera2_alone", {})
+        tr2 = cams.get("camera2_tracker_ms") or {}
+        lines.insert(3, f"Camera 2: model {c2['model']} alpha {c2['alpha']:g} | cross-validated {c2['cv_median_deg']} deg | eye width "
+                        f"{c2.get('eye_width_px')} px | {cams.get('camera2_fps')} fps, tracker p50 {tr2.get('p50')} ms | weights {cal['weights']}")  # fmt: skip
+        lines.append(f"Alone: camera 1 centre/outer/jitter {a1.get('centre_deg')}/{a1.get('outer_deg')}/{a1.get('jitter_deg')} | "
+                     f"camera 2 {a2.get('centre_deg')}/{a2.get('outer_deg')}/{a2.get('jitter_deg')} deg")  # fmt: skip
     w6 = s.get("w6")
     if w6 and "growth_deg" in w6:
         lines.append(f"W6 {_verdict(w6['pass'])}: {w6['before_deg']} -> {w6['after_deg']} deg after {w6['minutes']} min ({w6['growth_deg']:+}) | "
@@ -387,11 +429,27 @@ def _wait_minutes(minutes: float) -> float:
 def _calibrate(a, geom, params):
     from webcamgaze.phase1 import calibrate_and_validate, open_session
 
-    with open_session(_cfg(a), geom, None, None) as s:
-        print(_describe_setup(geom, s.camera_info))
+    with open_session(_cfg(a), geom, None, None, cfg2=_cfg2(a)) as s:
+        print(_describe_setup(geom, s.camera_info, s.camera2_info))
         res = calibrate_and_validate(s, geom, _timing(a), params, flash=not a.no_flash, head_moves=not a.no_head_moves, click=not a.timed_dots)
-        res["setup"] = _describe_setup(geom, s.camera_info)
+        res["setup"] = _describe_setup(geom, s.camera_info, s.camera2_info)
     return res
+
+
+def _active_estimator(a):
+    """The saved calibration's estimator and the second camera's config, if it used two."""
+    from webcamgaze.phase1 import load_active, load_second
+    from webcamgaze.run import DualEstimator, GazeEstimator
+
+    model, geom, cam_saved, params = load_active()
+    second = load_second()
+    if second is None:
+        if getattr(a, "camera2", None) is not None:
+            raise RuntimeError("The saved calibration used one camera. Calibrate with --camera2 to use two.")
+        return GazeEstimator(model, geom, params), None, model, geom, cam_saved, params, None
+    model2, cam2_saved, weights = second
+    est = DualEstimator((model, model2), weights, geom, params)
+    return est, _cfg2(a, cam2_saved), model, geom, cam_saved, params, second
 
 
 def cmd_calibrate(a) -> int:
@@ -409,17 +467,19 @@ def cmd_calibrate(a) -> int:
 
 
 def _validate_with_active(a, flash: bool) -> dict:
-    from webcamgaze.evaluate import evaluate_run
-    from webcamgaze.phase1 import check_match, load_active, open_session, validate
-    from webcamgaze.run import GazeEstimator
+    from webcamgaze.evaluate import evaluate_dual, evaluate_run
+    from webcamgaze.phase1 import check_match, check_second, open_session, validate
 
-    model, geom, cam_saved, params = load_active()
-    with open_session(_cfg(a), geom, GazeEstimator(model, geom, params), None) as s:
-        why = check_match(geom, cam_saved, _geom(a), s.camera_info)
+    est, cfg2, model, geom, cam_saved, params, second = _active_estimator(a)
+    with open_session(_cfg(a), geom, est, None, cfg2=cfg2) as s:
+        why = check_match(geom, cam_saved, _geom(a), s.camera_info) + check_second(second, s.camera2_info)
         if why:
             raise RuntimeError("The saved calibration does not fit this setup: " + "; ".join(why) + ". Run `wcg calibrate`.")
         run = validate(s, geom, _timing(a), flash)
-    r = evaluate_run(run, model, geom, params)
+    if second is not None:
+        r = evaluate_dual(run, (model, second[0]), second[2], geom, params)
+    else:
+        r = evaluate_run(run, model, geom, params)
     r["run"] = str(run.folder)
     return r
 
@@ -463,12 +523,11 @@ def cmd_phase1(a) -> int:
 
 
 def cmd_try(a) -> int:
-    from webcamgaze.phase1 import check_match, live_view, load_active, open_session
-    from webcamgaze.run import GazeEstimator
+    from webcamgaze.phase1 import check_match, check_second, live_view, open_session
 
-    model, geom, cam_saved, params = load_active()
-    with open_session(_cfg(a), geom, GazeEstimator(model, geom, params), None) as s:
-        why = check_match(geom, cam_saved, geom, s.camera_info)
+    est, cfg2, model, geom, cam_saved, params, second = _active_estimator(a)
+    with open_session(_cfg(a), geom, est, None, cfg2=cfg2) as s:
+        why = check_match(geom, cam_saved, geom, s.camera_info) + check_second(second, s.camera2_info)
         if why:
             print("Warning: " + "; ".join(why) + ". Gaze will be off until you calibrate again.")
         live_view(s, a.seconds)
@@ -483,6 +542,10 @@ def cmd_refit(a) -> int:
     r = refit(Path(a.calibration), [Path(v) for v in a.validation], None, params)
     c = r["calibration"]
     print(f"Calibration: model {c['model']} alpha {c['alpha']:g}, cross-validated {c['cv_median_deg']} deg, frames {c['frames_used']}")
+    if c.get("camera2"):
+        c2 = c["camera2"]
+        print(f"Camera 2: model {c2['model']} alpha {c2['alpha']:g}, cross-validated {c2['cv_median_deg']} deg, frames {c2['frames_used']}; "
+              f"weights {c['weights']}")  # fmt: skip
     for v in r["validations"]:
         print(f"\n{v['run']}")
         print_validation(v)
@@ -685,6 +748,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     c1 = sub.add_parser("calibrate", help="calibrate, then check accuracy (W3, W4, W5)")
     _camera_args(c1)
+    _second_camera_args(c1)
     _screen_args(c1)
     c1.add_argument("--no-head-moves", action="store_true", help="skip the 4 head-move rounds after the 28 calibration dots")
     c1.add_argument("--timed-dots", action="store_true", help="calibration dots move on by themselves instead of waiting for a click or Space")
@@ -694,6 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     v1 = sub.add_parser("validate", help="accuracy check with the saved calibration")
     _camera_args(v1)
+    _second_camera_args(v1)
     _screen_args(v1)
     v1.add_argument("--no-flash", action="store_true")
     v1.add_argument("--out")
@@ -701,6 +766,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p1 = sub.add_parser("phase1", help="calibrate, check, wait, check again (W3 to W6)")
     _camera_args(p1)
+    _second_camera_args(p1)
     _screen_args(p1)
     p1.add_argument("--no-head-moves", action="store_true", help="skip the 4 head-move rounds after the 28 calibration dots")
     p1.add_argument("--timed-dots", action="store_true", help="calibration dots move on by themselves instead of waiting for a click or Space")
@@ -711,6 +777,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     t1 = sub.add_parser("try", help="show the live gaze point full screen")
     _camera_args(t1)
+    _second_camera_args(t1)
     t1.add_argument("--seconds", type=float, default=None, help="stop after this long (default: Esc)")
     t1.set_defaults(func=cmd_try)
 

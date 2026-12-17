@@ -116,6 +116,96 @@ def predict_run(run: RunData, model: GazeModel, params: OneEuroParams | None = N
     return raw, filt, valid
 
 
+def _view_estimates(run: RunData, model: GazeModel) -> tuple[np.ndarray, np.ndarray]:
+    """Unfiltered (h, v) per frame and where it exists (face found, not a blink)."""
+    feats, face = run.features()
+    raw = np.full((len(feats), 2), np.nan)
+    ok = face.copy()
+    if face.any():
+        raw[face] = model.predict(feats[face])
+        for i in np.flatnonzero(face):
+            ok[i] = not model.is_blink(feats[i])
+    return raw, ok
+
+
+def predict_dual(run: RunData, models: tuple[GazeModel, GazeModel], weights: list[float], params: OneEuroParams | None = None,
+                 max_dt_ms: float = 50.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:  # fmt: skip
+    """Both cameras' estimates averaged per first-camera frame, then filtered, as DualEstimator does live.
+
+    For each first-camera frame the second camera's frame nearest in time, within
+    ``max_dt_ms``, is paired with it. Live, the newest second-camera estimate is
+    used instead, which can only be older; the difference is a frame at most.
+    """
+    from webcamgaze.run import fuse
+
+    assert run.second is not None
+    r0, ok0 = _view_estimates(run, models[0])
+    r1, ok1 = _view_estimates(run.second, models[1])
+    t0 = np.array([f["t_ms"] for f in run.frames], dtype=np.float64)
+    t1 = np.array([f["t_ms"] for f in run.second.frames], dtype=np.float64)
+    n = len(t0)
+    raw = np.full((n, 2), np.nan)
+    filt = np.full((n, 2), np.nan)
+    valid = np.zeros(n, dtype=bool)
+    f = OneEuro2D(params)
+    last = None
+    for i in range(n):
+        second = None
+        if len(t1):
+            j = int(np.argmin(np.abs(t1 - t0[i])))
+            if abs(t1[j] - t0[i]) <= max_dt_ms and ok1[j]:
+                second = (r1[j, 0], r1[j, 1])
+        first = (r0[i, 0], r0[i, 1]) if ok0[i] else None
+        hv = fuse([first, second], weights)
+        if hv is None:
+            if last is not None:
+                filt[i] = last
+            continue
+        raw[i] = hv
+        last = f(hv[0], hv[1], t0[i] / 1000.0)
+        filt[i] = last
+        valid[i] = True
+    return raw, filt, valid
+
+
+def fit_dual(run: RunData, geom: ScreenGeometry) -> tuple[tuple[GazeModel, GazeModel], list[float], dict]:
+    """One calibration per camera on the same dots, and the weights to average them."""
+    from webcamgaze.run import fusion_weights
+
+    assert run.second is not None
+    m0, rep0 = fit_from_run(run, geom)
+    m1, rep1 = fit_from_run(run.second, geom)
+    weights = fusion_weights([m0.info["cv_median_deg"], m1.info["cv_median_deg"]])
+    return (m0, m1), weights, {"camera1": rep0, "camera2": rep1, "weights": weights}
+
+
+def _view_summary(r: dict) -> dict:
+    return {"centre_deg": r["w3"]["centre"]["median_deg"], "outer_deg": r["w3"]["outer"]["median_deg"],
+            "all_deg": r["w3"]["all_median_deg"], "jitter_deg": r["w4"]["median_rms_deg"], "w3_pass": r["w3"]["pass"],
+            "w4_pass": r["w4"]["pass"]}  # fmt: skip
+
+
+def evaluate_dual(run: RunData, models: tuple[GazeModel, GazeModel], weights: list[float], geom: ScreenGeometry,
+                  params: OneEuroParams | None = None) -> dict:  # fmt: skip
+    """Scores of the averaged gaze (W3 to W5, as for one camera), and each camera alone for comparison."""
+    assert run.second is not None
+    raw, filt, valid = predict_dual(run, models, weights, params)
+    out = score_gaze(run, geom, raw, filt, valid)
+    out["w5"] = latency(run)
+    out["w5"]["dot_arrival_ms"] = dot_arrival(run, geom, filt, valid)
+    if run.meta.get("flash"):
+        out["flash"] = flash_latency(run)
+    alone = [evaluate_run(run, models[0], geom, params), evaluate_run(run.second, models[1], geom, params)]
+    out["cameras"] = {
+        "weights": weights,
+        "camera1_alone": _view_summary(alone[0]),
+        "camera2_alone": _view_summary(alone[1]),
+        "camera2_fps": alone[1]["w5"].get("fps"),
+        "camera2_tracker_ms": alone[1]["w5"].get("tracker_ms"),
+    }
+    return out
+
+
 def _jitter(hv: np.ndarray) -> float:
     if len(hv) < 3:
         return math.nan
@@ -278,15 +368,19 @@ def beam_timing(run: RunData) -> dict:
 def latency(run: RunData) -> dict:
     g = np.array([f["gaze_ms"] for f in run.frames if "gaze_ms" in f], dtype=np.float64)
     tr = np.array([f["track_ms"] for f in run.frames], dtype=np.float64)
+    span = (run.frames[-1]["t_ms"] - run.frames[0]["t_ms"]) / 1000.0 if len(run.frames) > 1 else 0.0
+    tracking = {
+        "tracker_ms": {"p50": _r(np.percentile(tr, 50)), "p95": _r(np.percentile(tr, 95))} if len(tr) else None,
+        "fps": _r(len(run.frames) / span, 1) if span > 0 else None,
+    }
     if len(g) == 0:
-        return {"pass": False, "note": "no live gaze samples in this run"}
+        return {"pass": False, "note": "no live gaze samples in this run", **tracking}
     p95 = float(np.percentile(g, 95))
     return {
         "pass": bool(p95 <= W5_P95_MS),
         "capture_to_gaze_ms": {"p50": _r(np.percentile(g, 50)), "p95": _r(p95), "max": _r(g.max())},
-        "tracker_ms": {"p50": _r(np.percentile(tr, 50)), "p95": _r(np.percentile(tr, 95))},
         "limit_ms": W5_P95_MS,
-        "fps": _r(len(run.frames) / ((run.frames[-1]["t_ms"] - run.frames[0]["t_ms"]) / 1000.0), 1) if len(run.frames) > 1 else None,
+        **tracking,
     }
 
 

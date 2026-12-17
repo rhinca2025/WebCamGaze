@@ -38,6 +38,7 @@ from webcamgaze.targets import CLICK, ESC, SPACE, Aborted, Display, Target
 from webcamgaze.tracker import RAW_BYTES, RAW_FLOATS, FaceTracker
 
 FORMAT_VERSION = 1
+SECOND_DIR = "camera2"  # subfolder of a run folder holding the second camera's view
 
 
 @dataclass
@@ -95,6 +96,88 @@ class GazeEstimator:
         self.last = None
 
 
+def fusion_weights(cv_deg: list[float]) -> list[float]:
+    """Weights for averaging the views' estimates: inverse squared cross-validated error."""
+    inv = [1.0 / max(float(e), 0.1) ** 2 for e in cv_deg]
+    total = sum(inv)
+    return [round(v / total, 4) for v in inv]
+
+
+def fuse(preds: list[tuple[float, float] | None], weights: list[float]) -> tuple[float, float] | None:
+    """Weighted mean of the views' (h, v) estimates that exist; None when none do."""
+    got = [(p, w) for p, w in zip(preds, weights) if p is not None]
+    if not got:
+        return None
+    total = sum(w for _, w in got)
+    return (sum(p[0] * w for p, w in got) / total, sum(p[1] * w for p, w in got) / total)
+
+
+class DualEstimator:
+    """Two cameras, one gaze point: each camera's own calibration, averaged, then filtered.
+
+    The first camera's tracker thread drives it: on each of its frames it takes
+    the second camera's newest estimate if that frame was captured within
+    ``max_dt_s``, averages the two with the calibration's weights, and filters
+    the result. When one camera has no estimate (blink, face lost, too old) the
+    other is used alone.
+    """
+
+    records_gaze = True
+
+    def __init__(self, models: tuple[GazeModel, GazeModel], weights: list[float], geom: ScreenGeometry,
+                 params: OneEuroParams | None = None, max_dt_s: float = 0.05) -> None:  # fmt: skip
+        self.models, self.weights, self.geom, self.max_dt_s = models, weights, geom, max_dt_s
+        self.filter = OneEuro2D(params)
+        self.last: tuple[float, float, float, float] | None = None
+        self._second: tuple[float, tuple[float, float] | None] | None = None  # (t_s, estimate)
+        self._lock = threading.Lock()
+        self.model = models[0]  # for code that reports the primary model
+
+    def _estimate(self, k: int, feats: np.ndarray) -> tuple[float, float] | None:
+        m = self.models[k]
+        return None if m.is_blink(feats) else m.predict_one(feats)
+
+    def feed_second(self, feats: np.ndarray, t_s: float) -> None:
+        est = self._estimate(1, feats)
+        with self._lock:
+            self._second = (t_s, est)
+
+    def update(self, feats: np.ndarray, t_s: float) -> tuple[tuple[float, float, float, float] | None, bool]:
+        first = self._estimate(0, feats)
+        with self._lock:
+            sec = self._second
+        second = sec[1] if sec is not None and abs(sec[0] - t_s) <= self.max_dt_s else None
+        hv = fuse([first, second], self.weights)
+        if hv is None:
+            return self.last, True
+        hf, vf = self.filter(hv[0], hv[1], t_s)
+        x, y = self.geom.to_px(hf, vf)
+        self.last = (x, y, hf, vf)
+        return self.last, False
+
+    def second_feed(self) -> "SecondFeed":
+        return SecondFeed(self)
+
+    def reset(self) -> None:
+        self.filter.reset()
+        self.last = None
+        with self._lock:
+            self._second = None
+
+
+class SecondFeed:
+    """What the second camera's tracker thread calls: it only hands its estimate over."""
+
+    records_gaze = False
+
+    def __init__(self, dual: DualEstimator) -> None:
+        self.dual = dual
+
+    def update(self, feats: np.ndarray, t_s: float) -> tuple[None, bool]:
+        self.dual.feed_second(feats, t_s)
+        return None, False
+
+
 @dataclass
 class FrameRec:
     idx: int
@@ -122,17 +205,39 @@ class FrameRec:
 class TrackerLoop(threading.Thread):
     """Tracks the newest camera frame continuously and keeps every result."""
 
-    def __init__(self, cam: Camera, tracker: FaceTracker, t0_ns: int, estimator: GazeEstimator | None = None) -> None:
-        super().__init__(name="tracker", daemon=True)
+    def __init__(self, cam: Camera, tracker: FaceTracker, t0_ns: int, estimator=None, name: str = "tracker", recording: threading.Event | None = None) -> None:
+        super().__init__(name=name, daemon=True)
         self.cam, self.tracker, self.t0_ns, self.estimator = cam, tracker, t0_ns, estimator
         self.frames: list[FrameRec] = []
         self.raw = bytearray()
         self.size: tuple[int, int] | None = None
         self.latest: FrameRec | None = None
-        self.error: str | None = None
-        self.recording = threading.Event()
+        self._error: str | None = None
+        # A second camera's loop shares the first one's event, so both record together.
+        self.recording = recording or threading.Event()
+        self.partner: TrackerLoop | None = None  # the second camera's loop, set on the first
         self._halt = threading.Event()
         self._lock = threading.Lock()
+
+    @property
+    def error(self) -> str | None:
+        """This loop's failure, or the second camera's (named as such)."""
+        if self._error:
+            return self._error
+        p = self.partner
+        return f"second camera: {p.error}" if p is not None and p.error else None
+
+    @error.setter
+    def error(self, v: str | None) -> None:
+        self._error = v
+
+    def face_now(self) -> bool:
+        """The newest frame shows a face, on both cameras when there are two."""
+        rec = self.latest
+        ok = rec is not None and rec.face
+        if self.partner is not None:
+            ok = ok and self.partner.face_now()
+        return ok
 
     def run(self) -> None:
         last_seq = -1
@@ -158,8 +263,9 @@ class TrackerLoop(threading.Thread):
                 if res.landmarks is not None and self.estimator is not None:
                     feats = gaze_features(res.landmarks, res.matrix, w, h)
                     out, blink = self.estimator.update(feats, t_ms / 1000.0)
-                    rec.gaze_ms = (time.perf_counter_ns() - f.t_ns) / 1e6
-                    rec.blink = blink
+                    if getattr(self.estimator, "records_gaze", True):
+                        rec.gaze_ms = (time.perf_counter_ns() - f.t_ns) / 1e6
+                        rec.blink = blink
                     if out is not None:
                         rec.gaze = (out[0], out[1])
                 with self._lock:
@@ -175,6 +281,8 @@ class TrackerLoop(threading.Thread):
     def stop(self) -> None:
         self._halt.set()  # not "_stop": threading.Thread uses that name itself on Python 3.11
         self.join(timeout=3)
+        if self.partner is not None:
+            self.partner.stop()
 
 
 @dataclass
@@ -202,8 +310,12 @@ class RunData:
             out[i] = gaze_features(lm, mat if np.any(mat) else None, w, h)
         return out, face
 
+    second: "RunData | None" = None  # the second camera's view of the same run, saved in SECOND_DIR
+
     def save(self, folder: Path) -> Path:
         folder.mkdir(parents=True, exist_ok=True)
+        if self.second is not None:
+            self.second.save(folder / SECOND_DIR)
         (folder / "meta.json").write_text(json.dumps(self.meta, indent=2), encoding="utf-8")
         with open(folder / "targets.jsonl", "w", encoding="utf-8", newline="\n") as f:
             for t in self.targets:
@@ -223,7 +335,10 @@ class RunData:
         raw = np.frombuffer((folder / "landmarks.bin").read_bytes(), dtype=np.float32).reshape(-1, RAW_FLOATS)
         if len(raw) != len(frames) and not (meta.get("source") == "beam" and len(raw) == 0):
             raise ValueError(f"{folder}: {len(frames)} frames listed but {len(raw)} landmark records")
-        return RunData(meta["kind"], meta, targets, frames, raw.copy(), folder)
+        run = RunData(meta["kind"], meta, targets, frames, raw.copy(), folder)
+        if (folder / SECOND_DIR / "meta.json").exists():
+            run.second = RunData.load(folder / SECOND_DIR)
+        return run
 
 
 def new_run_folder(root: Path, kind: str) -> Path:
@@ -252,8 +367,11 @@ def wait_for_start(display: Display, loop: TrackerLoop, title: list[str], timeou
     started = time.monotonic()
     while True:
         _check(loop)
-        rec = loop.latest
-        face = rec is not None and rec.face
+        if hasattr(loop, "face_now"):
+            face = loop.face_now()
+        else:
+            rec = loop.latest
+            face = rec is not None and rec.face
         status = status_text[0] if face else status_text[1]
         display.message(title + ["", status])
         key = display.poll(60)
@@ -352,7 +470,7 @@ def flash_test(display: Display, loop: TrackerLoop, t0_ns: int, toggles: int = 8
     return events
 
 
-def make_run(kind: str, loop: TrackerLoop, targets: list[dict], meta: dict, flash: list[dict] | None = None) -> RunData:
+def make_run(kind: str, loop: TrackerLoop, targets: list[dict], meta: dict, flash: list[dict] | None = None, second_camera_info: dict | None = None) -> RunData:
     with loop._lock:
         frames = [r.to_dict() for r in loop.frames]
         raw = np.frombuffer(bytes(loop.raw), dtype=np.float32).reshape(-1, RAW_FLOATS).copy()
@@ -361,39 +479,71 @@ def make_run(kind: str, loop: TrackerLoop, targets: list[dict], meta: dict, flas
     if flash is not None:
         meta["flash"] = flash
     assert (raw.shape[0] == len(frames) or meta.get("source") == "beam") and RAW_BYTES == RAW_FLOATS * 4
-    return RunData(kind, meta, targets, frames, raw)
+    run = RunData(kind, meta, targets, frames, raw)
+    partner = getattr(loop, "partner", None)
+    if partner is not None:
+        meta2 = dict(meta, camera=second_camera_info or {}, view="second camera")
+        meta2.pop("flash", None)
+        run.second = make_run(kind, partner, targets, meta2)
+        run.meta["second_camera"] = second_camera_info or {}
+    return run
 
 
 class LiveSession:
-    """Camera, tracker thread and window for one or more runs."""
+    """Camera (or two), tracker thread(s) and window for one or more runs.
 
-    def __init__(self, cam: Camera, display: Display, estimator: GazeEstimator | None = None, tracker: FaceTracker | None = None) -> None:
+    With a second camera, each camera has its own tracker and thread; the two
+    record together and stamp frames on the same clock. ``estimator`` is a
+    GazeEstimator (first camera only), a DualEstimator (both), or None.
+    """
+
+    def __init__(self, cam: Camera, display: Display, estimator=None, tracker: FaceTracker | None = None,
+                 cam2: Camera | None = None, tracker2: FaceTracker | None = None) -> None:  # fmt: skip
         self.cam = cam
+        self.cam2 = cam2
         self.display = display
         self.estimator = estimator
         self.tracker = tracker
+        self.tracker2 = tracker2
         self.loop: TrackerLoop | None = None
         self.t0_ns = 0
         self.camera_info: dict = {}
+        self.camera2_info: dict | None = None
+
+    def _start_loops(self, estimator) -> TrackerLoop:
+        primary_est = estimator
+        second_est = None
+        if isinstance(estimator, DualEstimator):
+            second_est = estimator.second_feed()
+        self.loop = TrackerLoop(self.cam, self.tracker, self.t0_ns, primary_est)
+        if self.cam2 is not None:
+            self.loop.partner = TrackerLoop(self.cam2, self.tracker2, self.t0_ns, second_est, name="tracker2", recording=self.loop.recording)
+            self.loop.partner.start()
+        self.loop.start()
+        return self.loop
 
     def __enter__(self) -> "LiveSession":
         self.camera_info = self.cam.start()
+        if self.cam2 is not None:
+            try:
+                self.camera2_info = self.cam2.start()
+            except Exception:
+                self.cam.stop()
+                raise
+            self.tracker2 = self.tracker2 or FaceTracker()
         self.tracker = self.tracker or FaceTracker()
         self.t0_ns = time.perf_counter_ns()
-        self.loop = TrackerLoop(self.cam, self.tracker, self.t0_ns, self.estimator)
-        self.loop.start()
+        self._start_loops(self.estimator)
         self.display.open()
         return self
 
-    def new_loop(self, estimator: GazeEstimator | None) -> TrackerLoop:
-        """Fresh recording (and optionally a different estimator) on the same camera."""
+    def new_loop(self, estimator) -> TrackerLoop:
+        """Fresh recording (and optionally a different estimator) on the same camera(s)."""
         assert self.loop is not None
         self.loop.stop()
         self.estimator = estimator
         self.t0_ns = time.perf_counter_ns()
-        self.loop = TrackerLoop(self.cam, self.tracker, self.t0_ns, estimator)
-        self.loop.start()
-        return self.loop
+        return self._start_loops(estimator)
 
     def __exit__(self, *exc) -> None:
         try:
@@ -401,6 +551,9 @@ class LiveSession:
                 self.loop.stop()
         finally:
             self.display.close()
-            if self.tracker:
-                self.tracker.close()
+            for tr in (self.tracker, self.tracker2):
+                if tr:
+                    tr.close()
             self.cam.stop()
+            if self.cam2 is not None:
+                self.cam2.stop()

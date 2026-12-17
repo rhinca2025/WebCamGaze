@@ -14,11 +14,11 @@ from pathlib import Path
 from typing import Callable
 
 from webcamgaze.camera import Camera, CameraConfig
-from webcamgaze.evaluate import drift, evaluate_run, fit_from_run
+from webcamgaze.evaluate import drift, evaluate_dual, evaluate_run, fit_dual, fit_from_run
 from webcamgaze.filters import OneEuroParams
 from webcamgaze.gazemodel import GazeModel
 from webcamgaze.paths import data_home
-from webcamgaze.run import GazeEstimator, LiveSession, RunData, Timing, flash_test, make_run, new_run_folder, show_targets, wait_for_start
+from webcamgaze.run import DualEstimator, GazeEstimator, LiveSession, RunData, Timing, flash_test, make_run, new_run_folder, show_targets, wait_for_start
 from webcamgaze.screen import ScreenGeometry, windows_scale_percent
 from webcamgaze.targets import HEAD_MOVES, Aborted, Display, OpenCvDisplay, calibration_targets, head_move_targets, validation_targets
 
@@ -31,18 +31,37 @@ def runs_dir() -> Path:
     return d
 
 
-def save_active(model: GazeModel, geom: ScreenGeometry, camera: dict, params: OneEuroParams, run_folder: Path | None) -> Path:
+CAMERA_KEYS = ("index", "backend", "width", "height", "fourcc")
+
+
+def save_active(model: GazeModel, geom: ScreenGeometry, camera: dict, params: OneEuroParams, run_folder: Path | None,
+                second: tuple[GazeModel, dict, list[float]] | None = None) -> Path:  # fmt: skip
+    """Write calibration.json. ``second`` is the second camera's (model, camera info, weights)."""
     path = data_home() / CALIBRATION_FILE
     doc = {
         "created": datetime.now().isoformat(timespec="seconds"),
         "screen": geom.to_dict(),
-        "camera": {k: camera.get(k) for k in ("index", "backend", "width", "height", "fourcc")},
+        "camera": {k: camera.get(k) for k in CAMERA_KEYS},
         "filter": params.to_dict(),
         "run": str(run_folder) if run_folder else None,
         "model": model.to_dict(),
     }
+    if second is not None:
+        m2, cam2, weights = second
+        doc["second_camera"] = {"camera": {k: cam2.get(k) for k in CAMERA_KEYS}, "model": m2.to_dict(), "weights": weights}
     path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
     return path
+
+
+def load_second(path: Path | None = None) -> tuple[GazeModel, dict, list[float]] | None:
+    """The second camera's (model, camera info, weights) when the calibration used two cameras."""
+    path = path or data_home() / CALIBRATION_FILE
+    if not path.exists():
+        return None
+    sc = json.loads(path.read_text(encoding="utf-8")).get("second_camera")
+    if not sc:
+        return None
+    return GazeModel.from_dict(sc["model"]), sc["camera"], list(sc["weights"])
 
 
 def load_active(path: Path | None = None) -> tuple[GazeModel, ScreenGeometry, dict, OneEuroParams]:
@@ -61,6 +80,20 @@ def check_match(saved_geom: ScreenGeometry, saved_cam: dict, geom: ScreenGeometr
     if (saved_cam.get("width"), saved_cam.get("height")) != (cam_info.get("width"), cam_info.get("height")):
         why.append(f"camera gives {cam_info.get('width')}x{cam_info.get('height')}, calibration was made at {saved_cam.get('width')}x{saved_cam.get('height')}")
     return why
+
+
+def check_second(saved: tuple | None, cam2_info: dict | None) -> list[str]:
+    """Reasons the second camera does not fit the saved calibration (empty when it does)."""
+    if saved is None and cam2_info is None:
+        return []
+    if saved is None:
+        return ["a second camera is open, but the calibration was made with one camera"]
+    if cam2_info is None:
+        return ["the calibration was made with two cameras; open the second one too (--camera2)"]
+    s = saved[1]
+    if (s.get("width"), s.get("height")) != (cam2_info.get("width"), cam2_info.get("height")):
+        return [f"second camera gives {cam2_info.get('width')}x{cam2_info.get('height')}, calibration was made at {s.get('width')}x{s.get('height')}"]
+    return []
 
 
 def _meta(geom: ScreenGeometry, timing: Timing, cam_info: dict, extra: dict | None = None, display=None) -> dict:
@@ -149,7 +182,7 @@ def calibrate_and_validate(
             wait_for_start(session.display, loop, head_move_text(n, what, click), start_timeout_s)
             shown += show_targets(session.display, loop, head_move_targets(geom, n, first=len(shown)), timing, session.t0_ns, {"head": name}, click=click)
     meta = _meta(geom, timing, session.camera_info, {"head_moves": head_moves, "click_confirm": click}, display=session.display)
-    cal = make_run("calibration", loop, shown, meta)
+    cal = make_run("calibration", loop, shown, meta, second_camera_info=session.camera2_info)
     cal.save(new_run_folder(runs_dir(), "calibration"))
     session.display.message(["Fitting ..."])
     session.display.poll(1)
@@ -157,14 +190,25 @@ def calibrate_and_validate(
     if rect and (rect[2], rect[3]) != (geom.width_px, geom.height_px):
         log(f"Warning: the window is {rect[2]}x{rect[3]}, not {geom.width_px}x{geom.height_px}; dots were scaled. "
             "Check Windows display scaling, or pass --screen-px.")  # fmt: skip
-    model, fit_report = fit_from_run(cal, geom)
-    log(f"Calibration fitted: model {model.candidate}, cross-validated median error {model.info['cv_median_deg']} deg")
-    active = save_active(model, geom, session.camera_info, params, cal.folder)
+    if cal.second is not None:
+        (model, model2), weights, reports = fit_dual(cal, geom)
+        fit_report = {**reports["camera1"], "camera2": reports["camera2"], "weights": weights}
+        log(f"Calibration fitted: camera 1 model {model.candidate} ({model.info['cv_median_deg']} deg), camera 2 model "
+            f"{model2.candidate} ({model2.info['cv_median_deg']} deg), weights {weights[0]:.2f}/{weights[1]:.2f}")  # fmt: skip
+        active = save_active(model, geom, session.camera_info, params, cal.folder, second=(model2, session.camera2_info or {}, weights))
+        est = DualEstimator((model, model2), weights, geom, params)
+    else:
+        model, fit_report = fit_from_run(cal, geom)
+        log(f"Calibration fitted: model {model.candidate}, cross-validated median error {model.info['cv_median_deg']} deg")
+        active = save_active(model, geom, session.camera_info, params, cal.folder)
+        est = GazeEstimator(model, geom, params)
 
-    est = GazeEstimator(model, geom, params)
-    loop = session.new_loop(est)
+    session.new_loop(est)
     val = validate(session, geom, timing, flash, start_timeout_s)
-    result = evaluate_run(val, model, geom, params)
+    if cal.second is not None:
+        result = evaluate_dual(val, (model, model2), weights, geom, params)
+    else:
+        result = evaluate_run(val, model, geom, params)
     return {"calibration": {"run": str(cal.folder), "active": str(active), **fit_report}, "validation": {"run": str(val.folder), **result}}
 
 
@@ -181,14 +225,18 @@ def validate(session: LiveSession, geom: ScreenGeometry, timing: Timing, flash: 
             if session.display.poll(30) == 27:
                 raise Aborted()
         events = flash_test(session.display, loop, session.t0_ns)
-    val = make_run("validation", loop, shown, _meta(geom, timing, session.camera_info, display=session.display), flash=events)
+    val = make_run("validation", loop, shown, _meta(geom, timing, session.camera_info, display=session.display), flash=events,
+                   second_camera_info=session.camera2_info)  # fmt: skip
     val.save(new_run_folder(runs_dir(), "validation"))
     return val
 
 
-def open_session(cfg: CameraConfig, geom: ScreenGeometry, estimator: GazeEstimator | None, display: Display | None, camera=None, tracker=None) -> LiveSession:
+def open_session(cfg: CameraConfig, geom: ScreenGeometry, estimator, display: Display | None, camera=None, tracker=None,
+                 cfg2: CameraConfig | None = None, camera2=None) -> LiveSession:  # fmt: skip
+    """One camera, or two when ``cfg2`` (or a ready ``camera2``) is given."""
     cam = camera or Camera(cfg, mode="latest")
-    return LiveSession(cam, display or OpenCvDisplay(geom), estimator, tracker)
+    cam2 = camera2 or (Camera(cfg2, mode="latest") if cfg2 is not None else None)
+    return LiveSession(cam, display or OpenCvDisplay(geom), estimator, tracker, cam2=cam2)
 
 
 def live_view(session: LiveSession, seconds: float | None = None) -> dict:
@@ -219,11 +267,20 @@ def refit(cal_folder: Path, val_folders: list[Path], geom: ScreenGeometry | None
     """Fit again from a saved calibration run and score saved validation runs, offline."""
     cal = RunData.load(cal_folder)
     geom = geom or ScreenGeometry.from_dict(cal.meta["screen"])
-    model, report = fit_from_run(cal, geom)
+    if cal.second is not None:
+        models, weights, reports = fit_dual(cal, geom)
+        model = models[0]
+        report = {**reports["camera1"], "camera2": reports["camera2"], "weights": weights}
+    else:
+        model, report = fit_from_run(cal, geom)
     out = {"calibration": {"run": str(cal_folder), **report, "cv_scores": model.info["cv_scores"]}, "validations": []}
     results = []
     for vf in val_folders:
-        r = evaluate_run(RunData.load(vf), model, geom, params)
+        run = RunData.load(vf)
+        if cal.second is not None and run.second is not None:
+            r = evaluate_dual(run, models, weights, geom, params)
+        else:
+            r = evaluate_run(run, model, geom, params)
         results.append(r)
         out["validations"].append({"run": str(vf), **r})
     if len(results) >= 2:

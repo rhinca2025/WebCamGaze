@@ -64,11 +64,25 @@ If you only have a few minutes, `--drift-minutes 0` skips W6.
 
 Useful options: `--distance-cm 70` if you sit further back, `--screen-px 3440x1440 --screen-cm 93.7x39.2` to state the screen, `--width 1920 --height 1080` for another camera mode, `--no-flash` to skip the screen switch, `--settle 1.5` if the dots move on before your eyes are there.
 
+## Two cameras
+
+With two webcams on the screen, `--camera2` adds the second one:
+
+```
+.venv\Scripts\python -m webcamgaze phase1 --camera 0 --camera2 1 --width 1920 --height 1080
+```
+
+Add `--size2 1280x720` if the second camera runs at a different size. Each camera gets its own tracker and its own calibration on the same dots. Live, the two estimates are averaged, weighted by how well each one cross-validated (inverse squared error), and then filtered, so independent noise from the two views partly cancels. When one camera loses your face or sees a blink, the other carries on alone. No stereo calibration is needed, and the cameras can sit anywhere that sees your eyes; above and below the screen gives the most different views.
+
+The summary adds a "Camera 2" line (its model, cross-validated error, eye width, frame rate and the weights) and an "Alone" line with each camera's own centre, outer and jitter scores on the same check, so it shows whether the second camera helps. The second camera's frames are saved in a `camera2` folder inside each run, and `refit` rescores both. `validate` and `try` use the second camera automatically after a two-camera calibration.
+
+Two trackers need roughly twice the CPU. Put the cameras on separate USB ports, and check `fps` and `tracker p50` on both lines: if either falls well below 30 fps, try a smaller `--size2`.
+
 ## What is saved
 
 Under `%LOCALAPPDATA%\WebCamGaze`:
 
-* `calibration.json` is the active calibration, with the screen and camera mode it was made for.
+* `calibration.json` is the active calibration, with the screen and camera mode it was made for (and the second camera's, after a two-camera calibration).
 * `calibrations\<time>-calibration` and `<time>-validation` hold each run: dot positions and times, per-frame timing, and face landmarks (about 6 KB per frame, a few MB per run). **No images are stored.** These let `refit` try other models or filter settings on your real data without you sitting through it again.
 * `results\phase1-<time>.json` is the full result.
 
