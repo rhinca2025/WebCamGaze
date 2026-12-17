@@ -31,7 +31,7 @@ import numpy as np
 
 from webcamgaze.camera import Camera
 from webcamgaze.features import gaze_features
-from webcamgaze.filters import OneEuro2D, OneEuroParams
+from webcamgaze.filters import BlinkHold, OneEuro2D, OneEuroParams
 from webcamgaze.gazemodel import GazeModel
 from webcamgaze.screen import ScreenGeometry
 from webcamgaze.targets import CLICK, ESC, SPACE, Aborted, Display, Target
@@ -80,10 +80,11 @@ class GazeEstimator:
         self.model = model
         self.geom = geom
         self.filter = OneEuro2D(params)
+        self.hold = BlinkHold()
         self.last: tuple[float, float, float, float] | None = None  # x, y, h, v
 
     def update(self, feats: np.ndarray, t_s: float) -> tuple[tuple[float, float, float, float] | None, bool]:
-        if self.model.is_blink(feats):
+        if self.hold(self.model.is_blink(feats), t_s):
             return self.last, True
         h, v = self.model.predict_one(feats)
         hf, vf = self.filter(h, v, t_s)
@@ -93,6 +94,7 @@ class GazeEstimator:
 
     def reset(self) -> None:
         self.filter.reset()
+        self.hold.reset()
         self.last = None
 
 
@@ -128,22 +130,23 @@ class DualEstimator:
                  params: OneEuroParams | None = None, max_dt_s: float = 0.05) -> None:  # fmt: skip
         self.models, self.weights, self.geom, self.max_dt_s = models, weights, geom, max_dt_s
         self.filter = OneEuro2D(params)
+        self.holds = (BlinkHold(), BlinkHold())
         self.last: tuple[float, float, float, float] | None = None
         self._second: tuple[float, tuple[float, float] | None] | None = None  # (t_s, estimate)
         self._lock = threading.Lock()
         self.model = models[0]  # for code that reports the primary model
 
-    def _estimate(self, k: int, feats: np.ndarray) -> tuple[float, float] | None:
+    def _estimate(self, k: int, feats: np.ndarray, t_s: float) -> tuple[float, float] | None:
         m = self.models[k]
-        return None if m.is_blink(feats) else m.predict_one(feats)
+        return None if self.holds[k](m.is_blink(feats), t_s) else m.predict_one(feats)
 
     def feed_second(self, feats: np.ndarray, t_s: float) -> None:
-        est = self._estimate(1, feats)
+        est = self._estimate(1, feats, t_s)
         with self._lock:
             self._second = (t_s, est)
 
     def update(self, feats: np.ndarray, t_s: float) -> tuple[tuple[float, float, float, float] | None, bool]:
-        first = self._estimate(0, feats)
+        first = self._estimate(0, feats, t_s)
         with self._lock:
             sec = self._second
         second = sec[1] if sec is not None and abs(sec[0] - t_s) <= self.max_dt_s else None
@@ -160,6 +163,8 @@ class DualEstimator:
 
     def reset(self) -> None:
         self.filter.reset()
+        for h in self.holds:
+            h.reset()
         self.last = None
         with self._lock:
             self._second = None

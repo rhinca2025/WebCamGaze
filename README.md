@@ -61,7 +61,7 @@ The BRIO also has an infrared camera, the one Windows Hello uses, with its own I
 * `irprobe.py` reads the IR camera through Windows' frame-source API and measures the eyes in it, for `wcg ir-probe`.
 * `run.py` tracks on its own thread while the window shows dots, and saves each run (dot times, frame timing, landmarks; no images).
 * `gazemodel.py` fits the per-user calibration: ridge regression from eye and head features, or from an EyeTrax-style eye mesh, to gaze angles, chosen by leave-one-dot-out error. NumPy only.
-* `filters.py` is a One Euro filter on gaze angles. `evaluate.py` scores runs against gates W3 to W6, and `phase1.py` ties the flows together.
+* `filters.py` is a One Euro filter on gaze angles and the hold that keeps blinks out of it. `evaluate.py` scores runs against gates W3 to W6, and `phase1.py` ties the flows together.
 * `session.py` records every tracked frame with its timestamp and packet, then replays the session through the same tracker and checks that every frame, landmark and packet matches the live run bit for bit.
 * `sources.py` is the seam the later control layer will poll: `receive()` returns the newest packet without blocking, live or from a replay.
 

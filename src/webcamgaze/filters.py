@@ -19,8 +19,11 @@ def _alpha(cutoff_hz: float, dt: float) -> float:
 
 @dataclass
 class OneEuroParams:
-    min_cutoff_hz: float = 0.8  # smoothing during fixation; lower is smoother but laggier
-    beta: float = 0.04  # how fast the cutoff rises with speed (per deg/s)
+    # 0.3 and 0.01 from Ron's lit 1080p run of 2026-12-17: fixation jitter about a
+    # third lower than 0.8 and 0.04, accuracy the same, gaze reaching a new dot
+    # about 0.1 s later.
+    min_cutoff_hz: float = 0.3  # smoothing during fixation; lower is smoother but laggier
+    beta: float = 0.01  # how fast the cutoff rises with speed (per deg/s)
     d_cutoff_hz: float = 1.0  # smoothing of the speed estimate itself
 
     def to_dict(self) -> dict:
@@ -74,3 +77,29 @@ class OneEuro2D:
         a = _alpha(self.p.min_cutoff_hz + self.p.beta * self._speed, dt)
         self._x = (self._x[0] + a * (h - self._x[0]), self._x[1] + a * (v - self._x[1]))
         return self._x
+
+
+BLINK_HOLD_S = 0.15
+
+
+class BlinkHold:
+    """Holds the gaze point through a blink and for ``hold_s`` after it.
+
+    The frames just after a blink, with the lids still opening, read as looking
+    10 to 30 degrees off; blink detection lets them through. Holding the last
+    point a little longer keeps them out without delaying any other frame.
+    """
+
+    def __init__(self, hold_s: float = BLINK_HOLD_S) -> None:
+        self.hold_s = hold_s
+        self.until = -math.inf
+
+    def __call__(self, blink: bool, t_s: float) -> bool:
+        """True when this frame's estimate should be held back."""
+        if blink:
+            self.until = t_s + self.hold_s
+            return True
+        return t_s < self.until
+
+    def reset(self) -> None:
+        self.until = -math.inf

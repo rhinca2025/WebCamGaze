@@ -19,7 +19,7 @@ import math
 
 import numpy as np
 
-from webcamgaze.filters import OneEuro2D, OneEuroParams
+from webcamgaze.filters import BlinkHold, OneEuro2D, OneEuroParams
 from webcamgaze.gazemodel import GazeModel, angular_errors, clean_samples, fit_model
 from webcamgaze.run import RunData
 from webcamgaze.screen import ScreenGeometry
@@ -102,29 +102,32 @@ def predict_run(run: RunData, model: GazeModel, params: OneEuroParams | None = N
     if face.any():
         raw[face] = model.predict(feats[face])
     f = OneEuro2D(params)
+    hold = BlinkHold()
     last = None
     for i in range(n):
         if not face[i]:
             continue
-        if model.is_blink(feats[i]):
+        t_s = run.frames[i]["t_ms"] / 1000.0
+        if hold(model.is_blink(feats[i]), t_s):
             if last is not None:
                 filt[i] = last
             continue
-        last = f(raw[i, 0], raw[i, 1], run.frames[i]["t_ms"] / 1000.0)
+        last = f(raw[i, 0], raw[i, 1], t_s)
         filt[i] = last
         valid[i] = True
     return raw, filt, valid
 
 
 def _view_estimates(run: RunData, model: GazeModel) -> tuple[np.ndarray, np.ndarray]:
-    """Unfiltered (h, v) per frame and where it exists (face found, not a blink)."""
+    """Unfiltered (h, v) per frame and where it exists (face found, not in or just after a blink)."""
     feats, face = run.features()
     raw = np.full((len(feats), 2), np.nan)
     ok = face.copy()
+    hold = BlinkHold()
     if face.any():
         raw[face] = model.predict(feats[face])
         for i in np.flatnonzero(face):
-            ok[i] = not model.is_blink(feats[i])
+            ok[i] = not hold(model.is_blink(feats[i]), run.frames[i]["t_ms"] / 1000.0)
     return raw, ok
 
 

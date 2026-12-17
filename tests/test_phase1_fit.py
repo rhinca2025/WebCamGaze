@@ -233,3 +233,16 @@ def test_eye_mesh_model_competes_saves_and_loads():
     short = fit_model(feats[use][:, :14], y, lab[use])
     assert short.candidate != "eyemesh"
     assert not any(k.startswith("eyemesh@") for k in short.info["cv_scores"])
+
+
+def test_blink_hold_covers_the_frames_after_a_blink():
+    from webcamgaze.filters import BLINK_HOLD_S, BlinkHold
+
+    h = BlinkHold()
+    assert h(False, 0.0) is False
+    assert h(True, 1.0) is True
+    assert h(False, 1.0 + BLINK_HOLD_S / 2) is True  # lids still opening
+    assert h(False, 1.0 + BLINK_HOLD_S + 0.01) is False
+    h(True, 2.0)
+    h.reset()
+    assert h(False, 2.01) is False

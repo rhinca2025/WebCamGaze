@@ -809,8 +809,8 @@ def build_parser() -> argparse.ArgumentParser:
     r1 = sub.add_parser("refit", help="fit and score again from saved runs")
     r1.add_argument("calibration", help="calibration run folder")
     r1.add_argument("validation", nargs="*", help="validation run folders, oldest first")
-    r1.add_argument("--min-cutoff", type=float, default=0.8, help="One Euro min cutoff in Hz")
-    r1.add_argument("--beta", type=float, default=0.04, help="One Euro beta per deg/s")
+    r1.add_argument("--min-cutoff", type=float, default=0.3, help="One Euro min cutoff in Hz")
+    r1.add_argument("--beta", type=float, default=0.01, help="One Euro beta per deg/s")
     r1.add_argument("--out")
     r1.set_defaults(func=cmd_refit)
     return p
