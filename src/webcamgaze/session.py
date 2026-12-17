@@ -183,9 +183,11 @@ def record(
     finally:
         pool.shutdown(wait=True)
         cam.stop()
-        tracker.close()
+        # Files first: MediaPipe logs when it shuts down, and on Windows a stale
+        # stderr handle inside it can land in a file that is still open.
         for f in (f_frames, f_index, f_packets, f_raw):
             f.close()
+        tracker.close()
 
     meta = {
         "format": FORMAT_VERSION,
