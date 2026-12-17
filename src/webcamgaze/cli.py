@@ -92,6 +92,34 @@ def cmd_info(a) -> int:
     return 0
 
 
+def _snapshot(cfg, folder: Path, warmup: int = 15) -> Path | str:
+    """One picture from a camera, after a few frames so exposure has settled."""
+    import cv2
+
+    from webcamgaze.camera import Camera
+
+    cam = Camera(cfg, mode="latest")
+    try:
+        cam.start()
+        frame, seq = None, -1
+        for _ in range(warmup):
+            f = cam.latest_after(seq, timeout=3.0)
+            if f is None:
+                break
+            frame, seq = f, f.seq
+    except Exception as e:  # noqa: BLE001 - report and carry on with the next camera
+        return f"no picture ({e})"
+    finally:
+        cam.stop()
+    if frame is None:
+        return "no picture (no frame came)"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"camera-{cfg.index}.jpg"
+    cv2.putText(frame.image, f"index {cfg.index}", (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (0, 255, 255), 4)
+    cv2.imwrite(str(path), frame.image)
+    return path
+
+
 def cmd_cameras(a) -> int:
     from webcamgaze import sysinfo
     from webcamgaze.camera import CameraConfig, probe_mode
@@ -102,6 +130,11 @@ def cmd_cameras(a) -> int:
         for n in names:
             print(f"  - {n}")
     modes = [tuple(int(v) for v in m.split("x")) for m in a.modes.split(",")]
+    shots = None
+    if a.snapshot:
+        from webcamgaze.paths import results_dir
+
+        shots = results_dir() / f"camera-pictures-{datetime.now():%Y%m%d-%H%M%S}"
     found = []
     for idx in range(a.max_index + 1):
         first = probe_mode(CameraConfig(idx, *modes[0], a.fps, a.backend, a.fourcc), a.timeout, frames=10)
@@ -120,6 +153,9 @@ def cmd_cameras(a) -> int:
                     f"  asked {w}x{h}@{a.fps} {a.fourcc or 'default'}: got {info['width']}x{info['height']} "
                     f"{info['fourcc']}, measured {info['measured_fps']} fps"
                 )
+        if a.snapshot:
+            entry["snapshot"] = str(_snapshot(CameraConfig(idx, *modes[0], a.fps, a.backend, a.fourcc), shots))
+            print(f"  picture: {entry['snapshot']}")
         found.append(entry)
     if not found:
         print("No camera opened. Close other apps using the camera, or try --backend dshow.")
@@ -707,6 +743,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--max-index", type=int, default=3)
     c.add_argument("--modes", default="640x480,1280x720,1920x1080")
     c.add_argument("--timeout", type=float, default=25.0, help="seconds to wait for each mode before reporting it as stalled")
+    c.add_argument("--snapshot", action="store_true", help="save one picture from each camera, labelled with its index, to tell them apart")
     c.add_argument("--out")
     c.set_defaults(func=cmd_cameras)
 

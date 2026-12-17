@@ -66,7 +66,13 @@ Useful options: `--distance-cm 70` if you sit further back, `--screen-px 3440x14
 
 ## Two cameras
 
-With two webcams on the screen, `--camera2` adds the second one:
+With two webcams on the screen, `--camera2` adds the second one. Windows' camera list doesn't say which index is which camera, so first save a labelled picture from each:
+
+```
+.venv\Scripts\python -m webcamgaze cameras --modes 1920x1080 --snapshot
+```
+
+It prints each index's measured frame rate and the path of its picture (`camera-<index>.jpg`, under `results`). The pictures are the only images the app saves, and only with `--snapshot`. Then:
 
 ```
 .venv\Scripts\python -m webcamgaze phase1 --camera 0 --camera2 1 --width 1920 --height 1080

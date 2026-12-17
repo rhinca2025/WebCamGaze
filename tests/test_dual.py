@@ -189,3 +189,18 @@ def test_compact_phase1_shows_both_cameras():
     }
     text = compact_phase1(s)
     assert "Camera 2" in text and "Alone" in text and "0.6" in text
+
+
+def test_camera_snapshot_is_labelled(frames, tmp_path, monkeypatch):
+    import cv2
+
+    import webcamgaze.camera as camera_mod
+    from webcamgaze.camera import CameraConfig
+    from webcamgaze.cli import _snapshot
+
+    monkeypatch.setattr(camera_mod, "Camera", lambda cfg, mode="latest": FakeCamera(frames, fps=30))
+    path = _snapshot(CameraConfig(index=1), tmp_path / "pics")
+    assert Path(path).name == "camera-1.jpg"
+    img = cv2.imread(str(path))
+    assert img.shape[:2] == frames[0].shape[:2]
+    assert build_parser().parse_args(["cameras", "--snapshot"]).snapshot
