@@ -68,6 +68,10 @@ def open_capture(cfg: CameraConfig) -> tuple[cv2.VideoCapture, dict]:
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.height)
     cap.set(cv2.CAP_PROP_FPS, cfg.fps)
+    if cfg.fourcc and cfg.backend == "dshow":
+        # DirectShow drivers can drop back to their default (often YUY2) when the size changes; on
+        # Ron's PC MJPG asked before the size gave YUY2 at 1 fps (capture test, 2026-12-17).
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*cfg.fourcc))
     ok, img = cap.read()
     if not ok or img is None:
         cap.release()

@@ -44,6 +44,8 @@ def _camera_args(p: argparse.ArgumentParser) -> None:
 def _second_camera_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--camera2", type=int, default=None, help="second camera's index: track with both cameras and average their gaze")
     p.add_argument("--size2", help="second camera's WIDTHxHEIGHT (default: the same as --width and --height)")
+    p.add_argument("--backend2", choices=["msmf", "dshow", "v4l2", "any"],
+                   help="second camera's capture backend (default: the same as --backend)")  # fmt: skip
 
 
 def _cfg(a):
@@ -69,7 +71,10 @@ def _cfg2(a, saved: dict | None = None):
         w, h = a.width, a.height
     if index == a.camera:
         raise RuntimeError("--camera2 must be a different camera from --camera")
-    return CameraConfig(index, w, h, a.fps, a.backend, a.fourcc)
+    backend = getattr(a, "backend2", None)
+    if backend is None and getattr(a, "camera2", None) is None and saved is not None:
+        backend = saved.get("backend")
+    return CameraConfig(index, w, h, a.fps, backend or a.backend, a.fourcc)
 
 
 def _save(result: dict, name: str, out: str | None) -> Path:
@@ -127,10 +132,7 @@ def cmd_capture_test(a) -> int:
 
     cfgs = [CameraConfig(a.camera, a.width, a.height, a.fps, a.backend, a.fourcc)]
     if a.camera2 is not None:
-        if a.camera2 == a.camera:
-            raise RuntimeError("--camera2 must be a different camera from --camera")
-        w2, h2 = _size(a.size2) if a.size2 else (a.width, a.height)
-        cfgs.append(CameraConfig(a.camera2, w2, h2, a.fps, a.backend, a.fourcc))
+        cfgs.append(_cfg2(a))
     geom = _geom(a) if not a.no_window else None
     print(f"About {len(cfgs) + 3} steps of {a.seconds:g} s each. Sit in front of the cameras; a moving dot shows in the last step.")
     r = capture_test(cfgs, seconds=a.seconds, display_factory=None if a.no_window else (lambda: OpenCvDisplay(geom)),

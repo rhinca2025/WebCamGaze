@@ -90,3 +90,22 @@ def test_dot_is_redrawn_only_when_it_changes(monkeypatch):
     assert 14 <= ring <= 17 and len(shown) == ring + 1
     d.target(900, 500, 0.0, False)  # a new dot shows at once
     assert len(shown) == ring + 2
+
+
+def test_a_camera_slow_on_its_own_is_named():
+    # Ron's DirectShow run on 2026-12-17: camera 0 fell back to YUY2 at 1 fps.
+    alone = [{"step": "camera 1 alone", "cameras": [1], "fps": [30.0]}, {"step": "camera 0 alone", "cameras": [0], "fps": [1.0]}]
+    rest = [{"step": "both together", "cameras": [1, 0], "fps": [29.9, 1.0]}]
+    v = verdict(alone + rest, 2, want_fps={1: 30, 0: 30})
+    assert v.startswith("Camera 0 gives only 1 fps on its own, not 30") and "No step" not in v
+
+
+def test_second_camera_can_use_its_own_backend():
+    from webcamgaze.cli import _cfg2
+
+    a = build_parser().parse_args(["capture-test", "--camera", "1", "--camera2", "0", "--backend", "dshow", "--backend2", "msmf"])
+    assert a.backend == "dshow" and _cfg2(a).backend == "msmf"
+    a = build_parser().parse_args(["capture-test", "--camera", "1", "--camera2", "0", "--backend", "dshow"])
+    assert _cfg2(a).backend == "dshow"
+    a = build_parser().parse_args(["capture-test", "--camera", "1"])
+    assert _cfg2(a, {"index": 0, "width": 1920, "height": 1080, "backend": "msmf"}).backend == "msmf"

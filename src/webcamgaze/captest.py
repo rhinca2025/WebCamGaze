@@ -79,7 +79,7 @@ def _measure(cams: list, seconds: float, warmup: float, trackers: list | None = 
         out = {"fps": [round((c.delivered - b) / dur, 1) for c, b in zip(cams, base)], "cpu": cpu.read(os.cpu_count() or 1)}
         if trackers:
             out["tracker_ms_p50"] = [round(sorted(m)[len(m) // 2], 1) if m else None for m in track_ms]
-        out["formats"] = [f"{i.get('width')}x{i.get('height')} {i.get('fourcc')}" for i in infos]
+        out["formats"] = [f"{i.get('width')}x{i.get('height')} {i.get('fourcc')} {i.get('backend')}" for i in infos]
         return out
     finally:
         stop.set()
@@ -123,7 +123,7 @@ def capture_test(cfgs: list[CameraConfig], seconds: float = 8.0, warmup: float =
             for t in trackers or []:
                 t.close()
         results.append({"step": name, "cameras": [cfgs[k].index for k in idx], **r})
-    return {"steps": results, "verdict": verdict(results, len(cfgs))}
+    return {"steps": results, "verdict": verdict(results, len(cfgs), want_fps={c.index: c.fps for c in cfgs})}
 
 
 CAUSES = {
@@ -142,14 +142,29 @@ def _cause(step: str) -> str:
     return step
 
 
-def verdict(results: list[dict], n_cams: int, drop: float = 0.85) -> str:
-    """Each step that loses more than 15% of the frames of the step before it, worst first."""
+def verdict(results: list[dict], n_cams: int, drop: float = 0.85, want_fps: dict | None = None) -> str:
+    """Each step that loses more than 15% of the frames of the step before it, worst first.
+
+    A camera that is already slow on its own (below ``drop`` of the rate asked
+    for) is named first, since the later steps cannot show anything about it.
+    """
     alone = {}
     for r in results[:n_cams]:
         if "fps" in r:
             alone[r["cameras"][0]] = r["fps"][0]
     if len(alone) < n_cams:
         return "A camera did not deliver frames on its own; check it with wcg cameras."
+    slow = [f"camera {i} gives only {f:g} fps on its own, not {want_fps[i]}" for i, f in alone.items()
+            if want_fps and i in want_fps and f < drop * want_fps[i]]  # fmt: skip
+    rest = _losses(results, n_cams, alone, drop)
+    if slow:
+        head = "; ".join(slow)
+        head = head[0].upper() + head[1:] + " (try another format, size or backend for it)."
+        return head if rest.startswith("No step") else f"{head} {rest}"
+    return rest
+
+
+def _losses(results: list[dict], n_cams: int, alone: dict, drop: float) -> str:
     prev = alone
     losses = []
     for r in results[n_cams:]:
