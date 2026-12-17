@@ -187,7 +187,7 @@ def cmd_cameras(a) -> int:
             print(f"  picture: {entry['snapshot']}")
         found.append(entry)
     if not found:
-        print("No camera opened. Close other apps using the camera, or try --backend dshow.")
+        print("No camera opened. Close other apps using the camera, or try --backend msmf.")
         return 1
     path = _save({"names": names, "cameras": found}, "cameras", a.out)
     print(f"\nSaved {path}")

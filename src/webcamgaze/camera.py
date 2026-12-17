@@ -33,7 +33,10 @@ BACKENDS = {
 
 
 def default_backend() -> str:
-    return "msmf" if sys.platform == "win32" else "any"
+    # DirectShow on Windows: on Ron's PC (capture test, 2026-12-17) it delivered MJPG at 1920x1080 and
+    # 30 fps from both the BRIO and the C11Z together, with tracking and the calibration dots, where
+    # Media Foundation lost half the frames as soon as both cameras ran. --backend msmf still works.
+    return "dshow" if sys.platform == "win32" else "any"
 
 
 @dataclass
@@ -112,7 +115,7 @@ def open_capture_within(cfg: CameraConfig, timeout_s: float) -> tuple[cv2.VideoC
         raise box["err"]
     raise RuntimeError(
         f"Camera {cfg.index} gave no frame within {timeout_s:g} s at {cfg.width}x{cfg.height} {cfg.fourcc} via {cfg.backend}. "
-        "The driver may not support this mode with this backend; try --backend dshow."
+        "The driver may not support this mode with this backend; try the other backend (--backend msmf or --backend dshow)."
     )
 
 
