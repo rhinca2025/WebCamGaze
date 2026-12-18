@@ -46,6 +46,8 @@ With a second webcam, add `--camera2 1`: each camera is calibrated on the same d
 
 Our own webcam calibration didn't hold 3° once the head settled differently, so the plan's fallback is a commercial gaze source behind the same interface. `wcg beam` scores Beam Eye Tracker's gaze point on the same check dots. Beam and its SDK are Eyeware's proprietary software, installed by each user under Eyeware's licence and not included here; Beam is not a medical device. See [docs/beam.md](docs/beam.md).
 
+`wcg gazepointer` scores the free GazePointer app on the same dots, through our own client for its local data feed. GazePointer is closed source, free for non-commercial use, and not included here. See [docs/gazepointer.md](docs/gazepointer.md).
+
 ## IR camera probe (optional)
 
 The BRIO also has an infrared camera, the one Windows Hello uses, with its own IR lights. Under IR the pupil can stand out from the iris and the lights leave a small reflection on the eye, which is what dedicated eye trackers measure. `wcg ir-probe` records a few seconds from that camera and reports how many pixels your eye and iris cover, how often the IR lights are on, and whether the pupil and reflection show. It needs the optional `ir` extra (pywinrt, MIT). See [docs/irprobe.md](docs/irprobe.md).

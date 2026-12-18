@@ -18,6 +18,10 @@ Phase 1 commands
 Beam Eye Tracker (optional; Eyeware's app and SDK are installed separately)
   beam        the same 21-dot check scored on Beam's gaze point, wait, check again (W3, W4, W6)
   beam-score  score saved Beam runs again, offline
+
+GazePointer (optional; the free GazePointer app is installed separately)
+  gazepointer        the same 21-dot check scored on GazePointer's gaze point (W3, W4, W6)
+  gazepointer-score  score saved GazePointer runs again, offline
 """
 
 from __future__ import annotations
@@ -704,10 +708,20 @@ def cmd_drift_report(a) -> int:
 # ---------------------------------------------------------------- Beam Eye Tracker
 
 
-def print_beam(v: dict) -> None:
+def print_beam(v: dict, name: str = "Beam") -> None:
     print_validation(v)
     w5, oe, cf = v["w5"], v["with_one_euro"], v["confidence"]
     arr = w5.get("dot_arrival_ms", {})
+    if name != "Beam":
+        co = v.get("coords") or {}
+        ad = v.get("w3_adapted") or {}
+        print(f"W5 not measured ({name} gives no frame times). {name} sends {w5.get('beam_hz')} samples/s; "
+              f"a new dot is reached in {arr.get('p50')} ms median, your own eye reaction included")  # fmt: skip
+        print(f"  with our smoothing on top: centre {oe['centre_median_deg']} deg, outer {oe['outer_median_deg']} deg, jitter {oe['jitter_deg']} deg")
+        if ad.get("all_median_deg") is not None:
+            print(f"  with our click correction on top: centre {ad['centre_median_deg']} deg, outer {ad['outer_median_deg']} deg")
+        print(f"  pixels: {co.get('used')} (x{co.get('scale')}), {co.get('how')}; the other scale scores {co.get('other')}")
+        return
     print(f"W5 not measured (Beam keeps its own clock). Beam sends {w5.get('beam_hz')} samples/s; "
           f"a new dot is reached in {arr.get('p50')} ms median, your own eye reaction included")  # fmt: skip
     print(f"  with our smoothing on top: centre {oe['centre_median_deg']} deg, outer {oe['outer_median_deg']} deg, jitter {oe['jitter_deg']} deg")
@@ -745,6 +759,126 @@ def compact_beam(s: dict) -> str:
         lines.append(f"W3 with click correction: centre {ad['centre_median_deg']} outer {ad['outer_median_deg']} deg | offset h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]} scale {ad['gain'][0]}/{ad['gain'][1]}")
     lines.append(f"Worst dots: {_worst(val['points'])}")
     return "\n".join(lines)
+
+
+def compact_gazepointer(s: dict) -> str:
+    sy, val = s["system"], s["validation"]
+    w3, w4, w5, oe, co = val["w3"], val["w4"], val["w5"], val["with_one_euro"], val.get("coords") or {}
+    arr = w5.get("dot_arrival_ms", {})
+    lines = [
+        f"webcamgaze {sy['webcamgaze']} | {sy['os']} | Python {sy['python']} | GazePointer",
+        s["setup"],
+        f"W3 {_verdict(w3['pass'])}: centre {w3['centre']['median_deg']} deg (p80 {w3['centre']['p80_deg']}, bias h/v "
+        f"{w3['centre']['bias_h_deg']}/{w3['centre']['bias_v_deg']}) | outer {w3['outer']['median_deg']} deg (p80 {w3['outer']['p80_deg']}, "
+        f"bias h/v {w3['outer']['bias_h_deg']}/{w3['outer']['bias_v_deg']}) | samples {w3['frames_used']}/{w3['frames_in_windows']}",
+        f"W4 {_verdict(w4['pass'])}: jitter median {w4['median_rms_deg']} deg, worst {w4['worst_rms_deg']} | with our smoothing: "
+        f"centre {oe['centre_median_deg']} outer {oe['outer_median_deg']} jitter {oe['jitter_deg']}",
+        f"W5 not measured: {w5.get('beam_hz')} samples/s, interval p95 {(w5.get('beam_interval_ms') or {}).get('p95')} ms | "
+        f"dot reached p50/p95 {arr.get('p50')}/{arr.get('p95')} ms",
+        f"Pixels: {co.get('used')} x{co.get('scale')} ({co.get('how')}); other scale all-median {co.get('other')}",
+    ]
+    ad = val.get("w3_adapted")
+    if ad and ad.get("all_median_deg") is not None:
+        lines.append(f"W3 with click correction: centre {ad['centre_median_deg']} outer {ad['outer_median_deg']} deg | offset h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]} scale {ad['gain'][0]}/{ad['gain'][1]}")
+    w6 = s.get("w6")
+    if w6 and "growth_deg" in w6:
+        lines.append(f"W6 {_verdict(w6['pass'])}: {w6['before_deg']} -> {w6['after_deg']} deg after {w6['minutes']} min ({w6['growth_deg']:+}) | "
+                     f"centre {w6['centre_after_deg']} outer {w6['outer_after_deg']}")  # fmt: skip
+    elif w6:
+        lines.append(f"W6 not run: {w6.get('note')}")
+    lines.append(f"Worst dots: {_worst(val['points'])}")
+    return "\n".join(lines)
+
+
+def cmd_gazepointer(a) -> int:
+    from webcamgaze import sysinfo
+    from webcamgaze.evaluate import drift
+    from webcamgaze.gazepointer import GazeFlowClient
+    from webcamgaze.phase1 import gazepointer_check, gazepointer_live, gazepointer_validate
+    from webcamgaze.targets import OpenCvDisplay
+
+    geom = _geom(a)
+
+    def client():
+        c = GazeFlowClient(port=a.port, app_key=a.app_key)
+        c.connect()
+        return c
+
+    if a.check:
+        c = client()
+        try:
+            r = gazepointer_check(c, geom, a.seconds or 5.0)
+        finally:
+            c.close()
+        print(json.dumps(r, indent=2))
+        if not r["samples"]:
+            print("No samples from GazePointer. Is it running and calibrated, with tracking on?")
+        return 0 if r["samples"] else 2
+
+    started = time.time()
+    c = client()
+    try:
+        display = OpenCvDisplay(geom)
+        display.open()
+        try:
+            if a.live:
+                print(json.dumps(gazepointer_live(display, c, geom, a.seconds, a.coords)))
+                return 0
+            print(_describe_setup(geom) + " | gaze from GazePointer")
+            run, first = gazepointer_validate(display, c, geom, _timing(a), a.coords)
+        finally:
+            display.close()
+        first["run"] = str(run.folder)
+        print_beam(first, "GazePointer")
+        res = {"source": "gazepointer", "setup": _describe_setup(geom) + " | GazePointer", "validation": first, "system": sysinfo.collect()}
+        if a.drift_minutes > 0:
+            waited = _wait_minutes(a.drift_minutes)
+            print("\nSecond accuracy check (W6). The window opens again; press Space when ready.")
+            display = OpenCvDisplay(geom)
+            display.open()
+            try:
+                run2, second = gazepointer_validate(display, c, geom, _timing(a), a.coords)
+            finally:
+                display.close()
+            second["run"] = str(run2.folder)
+            print_beam(second, "GazePointer")
+            res["validation_later"] = second
+            res["w6"] = drift(first, second, waited)
+        else:
+            res["w6"] = {"pass": False, "note": "skipped (--drift-minutes 0)"}
+    finally:
+        c.close()
+    res["minutes_total"] = round((time.time() - started) / 60, 1)
+    path = _save(res, "gazepointer", a.summary)
+    print("\n================ GazePointer summary (send this back) ================")
+    print(compact_gazepointer(res))
+    print("======================================================================")
+    print(f"Full results: {path}")
+    ok = first["w3"]["pass"] and first["w4"]["pass"] and res["w6"].get("pass")
+    return 0 if ok else 2
+
+
+def cmd_gazepointer_score(a) -> int:
+    from webcamgaze.evaluate import drift, evaluate_gazepointer_run
+    from webcamgaze.run import RunData
+    from webcamgaze.screen import ScreenGeometry
+
+    out = {"validations": []}
+    results = []
+    for folder in a.runs:
+        run = RunData.load(Path(folder))
+        geom = ScreenGeometry.from_dict(run.meta["screen"])
+        r = evaluate_gazepointer_run(run, geom, a.coords)
+        r["run"] = folder
+        results.append(r)
+        out["validations"].append(r)
+        print(f"\n{folder}")
+        print_beam(r, "GazePointer")
+    if len(results) >= 2:
+        out["w6"] = drift(results[0], results[-1], minutes=float("nan"))
+        print(f"\nW6 {_verdict(out['w6']['pass'])}: {out['w6']['before_deg']} -> {out['w6']['after_deg']} deg")
+    print(f"Saved {_save(out, 'gazepointer-score', a.out)}")
+    return 0
 
 
 def _min_conf(a) -> int:
@@ -971,6 +1105,25 @@ def build_parser() -> argparse.ArgumentParser:
     bs.add_argument("--min-confidence", default="medium", choices=["low", "medium", "high"])
     bs.add_argument("--out")
     bs.set_defaults(func=cmd_beam_score)
+
+    gp = sub.add_parser("gazepointer", help="score GazePointer's gaze on the same dots (W3, W4, W6); GazePointer installed separately")
+    _screen_args(gp)
+    gp.add_argument("--check", action="store_true", help="only connect to GazePointer and listen for a few seconds; no window, nothing recorded")
+    gp.add_argument("--live", action="store_true", help="show GazePointer's gaze point full screen (Esc to stop); nothing recorded")
+    gp.add_argument("--seconds", type=float, default=None, help="how long --check or --live runs")
+    gp.add_argument("--coords", default="auto", choices=["auto", "physical", "logical"],
+                    help="whether GazePointer reports physical pixels or Windows-scaled ones (default auto: worked out from the mouse cursor)")
+    gp.add_argument("--port", type=int, default=43333, help="GazePointer's data port on this PC (default 43333)")
+    gp.add_argument("--app-key", default="AppKeyDemo", help="GazeFlow AppKey (default: the documented test key)")
+    gp.add_argument("--drift-minutes", type=float, default=15.0, help="wait before the second check (default 15, 0 skips W6)")
+    gp.add_argument("--summary", help="where to write the summary JSON")
+    gp.set_defaults(func=cmd_gazepointer)
+
+    gs = sub.add_parser("gazepointer-score", help="score saved GazePointer runs again, oldest first")
+    gs.add_argument("runs", nargs="+", help="gazepointer-validation run folders")
+    gs.add_argument("--coords", default="auto", choices=["auto", "physical", "logical"])
+    gs.add_argument("--out")
+    gs.set_defaults(func=cmd_gazepointer_score)
 
     ir = sub.add_parser("ir-probe", help="record a few seconds from the IR (Windows Hello) camera and measure the eyes; needs the [ir] extra")
     ir.add_argument("--list", action="store_true", help="list IR cameras and their formats, record nothing")

@@ -465,3 +465,100 @@ def beam_check(api, sdk, geom: ScreenGeometry, seconds: float = 5.0) -> dict:
         "last_point_px": None if last is None or last.bounded is None else [round(v) for v in last.bounded],
         "error": loop.error,
     }
+
+
+# ---------------------------------------------------------------- GazePointer (GazeFlow)
+
+GP_STATUS = ("GazePointer is sending gaze. Press SPACE to agree and start, Esc to stop (nothing is kept).",
+             "Waiting for gaze from GazePointer ... Is it running and calibrated? (Esc to stop)")  # fmt: skip
+
+
+def gazepointer_text(folder: Path) -> list[str]:
+    return [
+        "GazePointer accuracy check: 21 dots, about 45 seconds. Gaze comes from the GazePointer app.",
+        "Keep GazePointer running and calibrated. Look at the centre of each dot until it moves on: no clicking.",
+        f"Recorded on this PC only, in {folder}: GazePointer's gaze point and head position per sample, no images.",
+        "A red REC mark shows while it records. Nothing is sent anywhere. Delete the folder to remove it.",
+    ]
+
+
+def _gp_loop(client, geom: ScreenGeometry, rect, scale: float | None):
+    from webcamgaze.gazepointer import GazePointerLoop
+
+    pct = windows_scale_percent() or 100
+    return GazePointerLoop(client, time.perf_counter_ns(), rect, (geom.width_px, geom.height_px), scale, pct / 100.0)
+
+
+def gazepointer_validate(display: Display, client, geom: ScreenGeometry, timing: Timing, coords: str = "auto",
+                         start_timeout_s: float | None = None) -> tuple[RunData, dict]:  # fmt: skip
+    """One timed 21-dot pass scored on GazePointer's gaze point (W3, W4; its timing in place of W5)."""
+    from webcamgaze.evaluate import evaluate_gazepointer_run
+
+    rect = tuple(display.rect) if getattr(display, "rect", None) else (0, 0, geom.width_px, geom.height_px)
+    pct = windows_scale_percent() or 100
+    loop = _gp_loop(client, geom, rect, {"auto": None, "physical": 1.0, "logical": pct / 100.0}[coords])
+    t0 = loop.t0_ns
+    loop.start()
+    try:
+        wait_for_start(display, loop, gazepointer_text(runs_dir()), start_timeout_s, GP_STATUS)
+        display.rec_mark = "REC GazePointer"
+        shown = show_targets(display, loop, validation_targets(geom), timing, t0)
+    finally:
+        display.rec_mark = None
+        loop.stop()
+    source = {"source": "gazepointer", "reply": (client.reply or "").strip()[:80], "samples_received": loop.received}
+    extra = {"source": "gazepointer", "min_confidence": 3, "beam_rect": list(rect), "gp_coords": coords,
+             "gp_cursor_scale": loop.scale if loop.auto else None}  # fmt: skip
+    meta = _meta(geom, timing, source, extra, display=display)
+    run = make_run("validation", loop, shown, meta)
+    run.save(new_run_folder(runs_dir(), "gazepointer-validation"))
+    return run, evaluate_gazepointer_run(run, geom, coords)
+
+
+def gazepointer_live(display: Display, client, geom: ScreenGeometry, seconds: float | None = None, coords: str = "auto") -> dict:
+    """Full-screen view of GazePointer's gaze point. Nothing is recorded."""
+    rect = tuple(display.rect) if getattr(display, "rect", None) else (0, 0, geom.width_px, geom.height_px)
+    pct = windows_scale_percent() or 100
+    loop = _gp_loop(client, geom, rect, {"auto": None, "physical": 1.0, "logical": pct / 100.0}[coords])
+    loop.start()
+    n = 0
+    start = time.perf_counter()
+    try:
+        while seconds is None or time.perf_counter() - start < seconds:
+            if loop.error:
+                raise RuntimeError(f"GazePointer stopped: {loop.error}")
+            rec = loop.latest
+            pts, line = [], "Waiting for gaze from GazePointer ... (Esc to stop)"
+            if rec is not None and rec.gaze is not None:
+                pts = [(rec.gaze[0], rec.gaze[1], (60, 60, 235), 18), (rec.gaze[0], rec.gaze[1], (200, 200, 200), 115)]
+                line = f"Red dot: GazePointer's gaze point (x{loop.current_scale():g} pixels). Circle: 3 degrees. Esc to stop."
+            display.dot(pts, [line])
+            n += 1
+            if display.poll(15) == 27:
+                break
+    finally:
+        loop.stop()
+    return {"frames_drawn": n, "samples_received": loop.received, "scale": loop.current_scale()}
+
+
+def gazepointer_check(client, geom: ScreenGeometry, seconds: float = 5.0) -> dict:
+    """Connect and listen for a few seconds, without a window and without recording."""
+    pct = windows_scale_percent() or 100
+    loop = _gp_loop(client, geom, (0, 0, geom.width_px, geom.height_px), None)
+    loop.start()
+    time.sleep(seconds)
+    loop.stop()
+    with loop._lock:
+        last = loop.latest
+    return {
+        "reply": (client.reply or "").strip()[:80],
+        "seconds": seconds,
+        "samples": loop.received,
+        "samples_per_s": round(loop.received / seconds, 1),
+        "last_raw_gaze": None if last is None or last.raw is None else [round(v, 1) for v in last.raw],
+        "last_head": None if last is None else [round(v, 3) for v in last.head],
+        "windows_scale_percent": pct,
+        "cursor_pairs": len(loop.pairs),
+        "coords_guess": None if not loop.auto or loop.scale is None else ("physical" if loop.scale == 1.0 else "logical"),
+        "error": loop.error,
+    }

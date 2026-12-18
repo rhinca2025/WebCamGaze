@@ -556,3 +556,50 @@ def drift_report(cal: RunData, vals: list[RunData], geom: ScreenGeometry, params
             cam["models"].append({"model": cand.name, "alpha": model.alpha, "cv_deg": model.info["cv_median_deg"], "checks": checks})
         out["cameras"].append(cam)
     return out
+
+
+def evaluate_gazepointer_run(run: RunData, geom: ScreenGeometry, coords: str = "auto", params: OneEuroParams | None = None) -> dict:
+    """Beam's scoring on GazePointer's gaze point, at the right pixel scale.
+
+    GazePointer may report gaze in Windows' scaled pixels. "physical" and
+    "logical" force one; "auto" uses what the mouse cursor showed while
+    recording, and if it showed nothing, the scale whose dots score better
+    (both are reported).
+    """
+    import copy
+
+    from webcamgaze.beam import frame_gaze
+    from webcamgaze.gazepointer import frames_at_scale
+
+    pct = run.meta.get("windows_scale_percent") or 100
+    rect = tuple(run.meta.get("beam_rect") or (0, 0, geom.width_px, geom.height_px))
+    size = (geom.width_px, geom.height_px)
+    scored = {}
+    for name, sc in (("physical", 1.0), ("logical", pct / 100.0)):
+        if name in scored or (coords != "auto" and coords != name):
+            continue
+        r = copy.copy(run)
+        r.frames = frames_at_scale(run.frames, rect, size, sc)
+        scored[name] = evaluate_beam_run(r, geom, 3, params)
+        scored[name]["scale"] = sc
+        hv, ok = frame_gaze(r.frames, geom, 3)
+        scored[name]["w3_adapted"] = adapted_w3(r, geom, hv, ok)
+        if pct == 100:
+            break
+    if coords != "auto" or len(scored) == 1:
+        chosen = next(iter(scored))
+        how = "given" if coords != "auto" else "Windows scaling is 100%"
+    else:
+        cs = run.meta.get("gp_cursor_scale")
+        if cs is not None:
+            chosen = "physical" if cs == 1.0 else "logical"
+            how = "from the mouse cursor"
+        else:
+            chosen = min(scored, key=lambda k: scored[k]["w3"]["all_median_deg"] if scored[k]["w3"]["all_median_deg"] is not None else 1e9)
+            how = "from the dots (the cursor did not follow the gaze)"
+    out = scored[chosen]
+    out["coords"] = {"used": chosen, "scale": out.pop("scale"), "how": how,
+                     "other": {k: v["w3"]["all_median_deg"] for k, v in scored.items() if k != chosen}}  # fmt: skip
+    for v in scored.values():
+        v.pop("scale", None)
+    return out

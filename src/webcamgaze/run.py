@@ -347,7 +347,7 @@ class RunData:
         targets = [json.loads(l) for l in (folder / "targets.jsonl").read_text(encoding="utf-8").splitlines() if l]
         frames = [json.loads(l) for l in (folder / "frames.jsonl").read_text(encoding="utf-8").splitlines() if l]
         raw = np.frombuffer((folder / "landmarks.bin").read_bytes(), dtype=np.float32).reshape(-1, RAW_FLOATS)
-        if len(raw) != len(frames) and not (meta.get("source") == "beam" and len(raw) == 0):
+        if len(raw) != len(frames) and not (meta.get("source") in ("beam", "gazepointer") and len(raw) == 0):
             raise ValueError(f"{folder}: {len(frames)} frames listed but {len(raw)} landmark records")
         run = RunData(meta["kind"], meta, targets, frames, raw.copy(), folder)
         if (folder / SECOND_DIR / "meta.json").exists():
@@ -492,7 +492,7 @@ def make_run(kind: str, loop: TrackerLoop, targets: list[dict], meta: dict, flas
     meta = dict(meta, kind=kind, format=FORMAT_VERSION, frames=len(frames), frame_size=list(size or (0, 0)))
     if flash is not None:
         meta["flash"] = flash
-    assert (raw.shape[0] == len(frames) or meta.get("source") == "beam") and RAW_BYTES == RAW_FLOATS * 4
+    assert (raw.shape[0] == len(frames) or meta.get("source") in ("beam", "gazepointer")) and RAW_BYTES == RAW_FLOATS * 4
     run = RunData(kind, meta, targets, frames, raw)
     partner = getattr(loop, "partner", None)
     if partner is not None:

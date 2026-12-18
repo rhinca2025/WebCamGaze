@@ -87,6 +87,10 @@ Two trackers need roughly twice the CPU, and two 1080p streams may be more than 
 
 Two trackers need roughly twice the CPU. Put the cameras on separate USB ports, and check `fps` and `tracker p50` on both lines: if either falls well below 30 fps, try a smaller `--size2`.
 
+## Comparing with GazePointer
+
+`wcg gazepointer` scores the free GazePointer app's gaze on the same dots, to compare with our tracker. See [gazepointer.md](gazepointer.md).
+
 ## Click correction (follows small changes by itself)
 
 Your runs on 2026-12-17 showed that what changes over 15 minutes is mostly a fixed offset: with head and light unchanged, the eye-mesh model read 7.4 deg low on both cameras. You look where you click, so each left click is a free calibration point. `try` (and anything built on the live estimator) keeps a running offset from your clicks and takes it off every gaze point:
