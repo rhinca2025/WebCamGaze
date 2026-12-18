@@ -213,3 +213,16 @@ def test_camera_snapshot_is_labelled(frames, tmp_path, monkeypatch):
     img = cv2.imread(str(path))
     assert img.shape[:2] == frames[0].shape[:2]
     assert build_parser().parse_args(["cameras", "--snapshot"]).snapshot
+
+
+def test_try_uses_the_calibrated_cameras_when_none_are_given():
+    from webcamgaze.cli import _cfg2, _use_saved_camera
+
+    a = build_parser().parse_args(["try"])
+    assert (a.camera, a.width) == (0, 1280) and a._camera_given == set()
+    _use_saved_camera(a, {"index": 1, "backend": "dshow", "width": 1920, "height": 1080, "fourcc": "MJPG"})
+    assert (a.camera, a.width, a.height, a.backend) == (1, 1920, 1080, "dshow")
+    assert _cfg2(a, {"index": 0, "width": 1920, "height": 1080}).index == 0  # no clash with the second camera
+    b = build_parser().parse_args(["try", "--camera", "2", "--width", "640"])
+    _use_saved_camera(b, {"index": 1, "width": 1920, "height": 1080})
+    assert (b.camera, b.width, b.height) == (2, 640, 1080)  # what you give wins

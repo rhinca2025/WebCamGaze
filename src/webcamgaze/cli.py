@@ -34,12 +34,42 @@ from pathlib import Path
 def _camera_args(p: argparse.ArgumentParser) -> None:
     from webcamgaze.camera import default_backend
 
-    p.add_argument("--camera", type=int, default=0, help="camera index (default 0)")
-    p.add_argument("--width", type=int, default=1280)
-    p.add_argument("--height", type=int, default=720)
-    p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--backend", default=default_backend(), choices=["msmf", "dshow", "v4l2", "any"])
-    p.add_argument("--fourcc", default="MJPG", help="pixel format to ask for; '' to leave the default")
+    # None means "not given": filled from CAMERA_DEFAULTS in main(), or from the saved
+    # calibration's camera for commands that use one (validate, try).
+    p.add_argument("--camera", type=int, default=None, help="camera index (default 0, or the calibrated camera)")
+    p.add_argument("--width", type=int, default=None, help="default 1280, or the calibrated size")
+    p.add_argument("--height", type=int, default=None, help="default 720, or the calibrated size")
+    p.add_argument("--fps", type=int, default=None, help="default 30")
+    p.add_argument("--backend", default=None, choices=["msmf", "dshow", "v4l2", "any"], help=f"default {default_backend()}, or the calibrated one")
+    p.add_argument("--fourcc", default=None, help="pixel format to ask for (default MJPG); '' to leave the camera's default")
+
+
+def _camera_defaults() -> dict:
+    from webcamgaze.camera import default_backend
+
+    return {"camera": 0, "width": 1280, "height": 720, "fps": 30, "backend": default_backend(), "fourcc": "MJPG"}
+
+
+def _fill_camera_args(a) -> None:
+    """Record which camera options were given, then fill the rest with defaults."""
+    given = set()
+    for k, v in _camera_defaults().items():
+        if hasattr(a, k):
+            if getattr(a, k) is None:
+                setattr(a, k, v)
+            else:
+                given.add(k)
+    a._camera_given = given
+
+
+def _use_saved_camera(a, saved: dict | None) -> None:
+    """For options not given on the command line, use the calibration's camera."""
+    if not saved:
+        return
+    given = getattr(a, "_camera_given", set())
+    for opt, key in (("camera", "index"), ("width", "width"), ("height", "height"), ("backend", "backend"), ("fourcc", "fourcc")):
+        if opt not in given and saved.get(key) is not None:
+            setattr(a, opt, saved[key])
 
 
 def _second_camera_args(p: argparse.ArgumentParser) -> None:
@@ -519,6 +549,7 @@ def _active_estimator(a):
     from webcamgaze.run import DualEstimator, GazeEstimator
 
     model, geom, cam_saved, params = load_active()
+    _use_saved_camera(a, cam_saved)
     second = load_second()
     if second is None:
         if getattr(a, "camera2", None) is not None:
@@ -818,9 +849,18 @@ def cmd_ir_probe(a) -> int:
     return 0 if summary["frames"] else 2
 
 
+class _Parser(argparse.ArgumentParser):
+    """Fills camera options that were not given, remembering which were (see _use_saved_camera)."""
+
+    def parse_args(self, args=None, namespace=None):  # type: ignore[override]
+        a = super().parse_args(args, namespace)
+        _fill_camera_args(a)
+        return a
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="wcg", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = p.add_subparsers(dest="cmd", required=True)
+    p = _Parser(prog="wcg", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=argparse.ArgumentParser)
 
     sub.add_parser("info", help="machine facts and camera names").set_defaults(func=cmd_info)
 
