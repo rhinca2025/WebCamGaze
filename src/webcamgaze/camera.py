@@ -8,12 +8,14 @@ The capture thread never waits on the tracker. Two hand-off styles:
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 # Faster MSMF startup on Windows; must be set before cv2 initialises the backend.
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
@@ -31,7 +33,10 @@ BACKENDS = {
 
 
 def default_backend() -> str:
-    return "msmf" if sys.platform == "win32" else "any"
+    # DirectShow on Windows: on Ron's PC (capture test, 2026-12-17) it delivered MJPG at 1920x1080 and
+    # 30 fps from both the BRIO and the C11Z together, with tracking and the calibration dots, where
+    # Media Foundation lost half the frames as soon as both cameras ran. --backend msmf still works.
+    return "dshow" if sys.platform == "win32" else "any"
 
 
 @dataclass
@@ -66,6 +71,10 @@ def open_capture(cfg: CameraConfig) -> tuple[cv2.VideoCapture, dict]:
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.width)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.height)
     cap.set(cv2.CAP_PROP_FPS, cfg.fps)
+    if cfg.fourcc and cfg.backend == "dshow":
+        # DirectShow drivers can drop back to their default (often YUY2) when the size changes; on
+        # Ron's PC MJPG asked before the size gave YUY2 at 1 fps (capture test, 2026-12-17).
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*cfg.fourcc))
     ok, img = cap.read()
     if not ok or img is None:
         cap.release()
@@ -80,6 +89,34 @@ def open_capture(cfg: CameraConfig) -> tuple[cv2.VideoCapture, dict]:
         "fourcc": _fourcc_str(cap.get(cv2.CAP_PROP_FOURCC)),
     }
     return cap, actual
+
+
+def open_capture_within(cfg: CameraConfig, timeout_s: float) -> tuple[cv2.VideoCapture, dict]:
+    """open_capture, but give up after timeout_s instead of waiting forever.
+
+    Some drivers (seen with MSMF at 3840x2160) open the camera and then never
+    return a first frame. The stuck call cannot be cancelled; it is left on a
+    daemon thread and the run stops with a clear error.
+    """
+    box: dict = {}
+
+    def work() -> None:
+        try:
+            box["ok"] = open_capture(cfg)
+        except Exception as e:  # handed back to the caller below
+            box["err"] = e
+
+    t = threading.Thread(target=work, name="camera-open", daemon=True)
+    t.start()
+    t.join(timeout_s)
+    if "ok" in box:
+        return box["ok"]
+    if "err" in box:
+        raise box["err"]
+    raise RuntimeError(
+        f"Camera {cfg.index} gave no frame within {timeout_s:g} s at {cfg.width}x{cfg.height} {cfg.fourcc} via {cfg.backend}. "
+        "The driver may not support this mode with this backend; try the other backend (--backend msmf or --backend dshow)."
+    )
 
 
 class Camera:
@@ -100,8 +137,8 @@ class Camera:
         self._queue: deque[Frame] = deque()
         self.error: str | None = None
 
-    def start(self) -> dict:
-        self._cap, self.info = open_capture(self.cfg)
+    def start(self, open_timeout_s: float = 20.0) -> dict:
+        self._cap, self.info = open_capture_within(self.cfg, open_timeout_s)
         self._thread = threading.Thread(target=self._run, name="camera", daemon=True)
         self._thread.start()
         return self.info
@@ -173,6 +210,21 @@ def _quiet_opencv(quiet: bool) -> None:
         pass
 
 
+def probe_mode(cfg: CameraConfig, timeout_s: float = 25.0, frames: int = 60) -> dict:
+    """measure_mode in a child process, so a mode whose driver never answers is reported, not waited on."""
+    cmd = [sys.executable, "-m", "webcamgaze.camera", json.dumps(asdict(cfg)), str(frames)]
+    asked = f"{cfg.width}x{cfg.height}@{cfg.fps} {cfg.fourcc}"
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+    except subprocess.TimeoutExpired:
+        return {"requested": asked, "error": f"no answer within {timeout_s:g} s via {cfg.backend} (the driver stalled at this mode)"}
+    lines = [ln for ln in out.stdout.splitlines() if ln.startswith("{")]
+    if out.returncode != 0 or not lines:
+        tail = (out.stderr or "").strip().splitlines()[-1:] or ["no output"]
+        return {"requested": asked, "error": f"probe failed: {tail[0][:300]}"}
+    return json.loads(lines[-1])
+
+
 def measure_mode(cfg: CameraConfig, warmup: int = 15, frames: int = 60) -> dict:
     """Open one mode and measure the frame rate the camera really delivers."""
     _quiet_opencv(True)  # probing missing indices is expected to fail
@@ -197,3 +249,7 @@ def measure_mode(cfg: CameraConfig, warmup: int = 15, frames: int = 60) -> dict:
     finally:
         cap.release()
     return info
+
+
+if __name__ == "__main__":  # used by probe_mode: python -m webcamgaze.camera '<CameraConfig JSON>' <frames>
+    print(json.dumps(measure_mode(CameraConfig(**json.loads(sys.argv[1])), frames=int(sys.argv[2]))), flush=True)

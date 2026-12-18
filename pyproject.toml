@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webcamgaze"
-version = "0.0.1"
-description = "Webcam eye-gaze control for Windows (Phase 0: capture, benchmark, record and replay)"
+version = "0.2.17"
+description = "Webcam eye-gaze control for Windows (Phase 1: calibration and accuracy gates)"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 # MediaPipe (Apache-2.0) pulls in opencv-contrib-python (Apache-2.0).
@@ -17,6 +17,17 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+# Only for `wcg ir-probe`: Windows' camera frame API through pywinrt (MIT).
+ir = [
+    "winrt-runtime>=4,<5; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=4!10.0.26100; sys_platform == 'win32'",
+    "winrt-Windows.Foundation.Collections>=4!10.0.26100; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=4!10.0.26100; sys_platform == 'win32'",
+    "winrt-Windows.Media.Capture>=4!10.0.26100; sys_platform == 'win32'",
+    "winrt-Windows.Media.Capture.Frames>=4!10.0.26100; sys_platform == 'win32'",
+    "winrt-Windows.Media.MediaProperties>=4!10.0.26100; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=4!10.0.26100; sys_platform == 'win32'",
+]
 
 [project.scripts]
 wcg = "webcamgaze.cli:main"

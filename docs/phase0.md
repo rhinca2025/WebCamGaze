@@ -36,7 +36,7 @@ python -m venv .venv
 .venv\Scripts\python -m webcamgaze cameras
 ```
 
-Note the index of the MEE C11Z and whether 1280x720 reaches about 30 fps. If no camera opens, add `--backend dshow`.
+Note the index of the MEE C11Z and whether 1280x720 reaches about 30 fps. If no camera opens, add `--backend msmf`.
 
 **2. Run Phase 0.** Replace `0` with the index from step 1:
 
@@ -73,7 +73,7 @@ The model (3.8 MB) downloads on first use.
 | Check | Passes when | If it fails |
 |---|---|---|
 | cpu | tracker time per frame at p95 is 33.3 ms or less | The CPU is the limit. Try `--width 640 --height 480`. |
-| camera | the webcam delivers 29.5 fps or more | Add light, or try another mode or `--backend dshow`. |
+| camera | the webcam delivers 29.5 fps or more | Add light, or try another mode or `--backend msmf`. |
 | pipeline | 29.5 or more distinct frames tracked per second | Usually follows from the two above. |
 | face_in_view | a face is found in 95% of frames or more | Sit in frame, facing the screen. |
 
