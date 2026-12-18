@@ -61,12 +61,31 @@ def test_calibrate_and_validate_offline(model, frames, tmp_path, monkeypatch):
     assert json.loads(out.read_text())["calibration"]["model"]
 
 
+def test_glide_calibration_offline(model, frames, tmp_path):
+    geom = ScreenGeometry()
+    timing = Timing(settle_s=0.05, sample_s=0.2, start_delay_s=0.05, glide_deg_s=300.0, glide_hz=60.0, glide_lag_s=0.03,
+                    glide_skip_s=0.0, stop_settle_s=0.05, stop_sample_s=0.2, glide_intro_s=0.05)  # fmt: skip
+    display = NullDisplay()
+    cam = FakeCamera(frames, fps=30)
+    with open_session(None, geom, None, display, camera=cam) as s:
+        res = calibrate_and_validate(s, geom, timing, OneEuroParams(), flash=False, start_timeout_s=20, head_moves=False, glide=True)
+    cal = res["calibration"]
+    cal_run = RunData.load(__import__("pathlib").Path(cal["run"]))
+    assert cal_run.meta["calibration_style"] == "glide" and cal_run.meta["click_confirm"] is False
+    stops = [t for t in cal_run.targets if t["kind"] == "stop"]
+    assert [t["phase"] for t in stops] == ["grey"] * 16 + ["light"] * 9 + ["dark"] * 9
+    assert {b for _, _, b in display.drawn} >= {110, 235, 45, 40}  # each round on its own brightness, then the check
+    assert cal["frames_gliding"] > 0 and cal["frames_used"] > cal["frames_gliding"]
+    assert len(res["validation"]["points"]) == 21
+
+
 def test_parser_has_phase1_commands():
     p = build_parser()
     a = p.parse_args(["phase1", "--camera", "1"])
     assert (a.drift_minutes, a.distance_cm, a.settle, a.sample) == (15.0, 60.0, 1.0, 1.0)
     assert a.no_head_moves is False and p.parse_args(["calibrate", "--no-head-moves"]).no_head_moves
     assert a.timed_dots is False and p.parse_args(["phase1", "--timed-dots"]).timed_dots
+    assert a.dots == "glide" and p.parse_args(["calibrate", "--dots", "click"]).dots == "click"
     for cmd in ("calibrate", "validate", "try"):
         assert p.parse_args([cmd]).cmd == cmd
     assert p.parse_args(["refit", "a", "b", "c"]).validation == ["b", "c"]

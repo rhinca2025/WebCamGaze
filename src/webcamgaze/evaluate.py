@@ -74,15 +74,21 @@ def fit_from_run(run: RunData, geom: ScreenGeometry, only: tuple[str, ...] | Non
     lab = _window_labels(run)
     use = face & (lab >= 0)
     x, g = feats[use], lab[use]
-    keep = clean_samples(x, g)
+    keep = clean_samples(x, g)  # a gliding dot's records each hold a frame or two, too few to be pruned
     angles = target_angles(run, geom)
-    model = fit_model(x[keep], angles[g[keep]], g[keep], geom.distance_cm, only=only)
+    # Gliding calibration: hold out each stop with the glide that arrives at it, and measure
+    # the cross-validated error on the stops only (a glide frame's label is looser).
+    group = np.array([tg.get("group", k) for k, tg in enumerate(run.targets)], dtype=np.int64)
+    still = np.array([tg.get("kind") != "glide" for tg in run.targets], dtype=bool)
+    gk = g[keep]
+    model = fit_model(x[keep], angles[gk], group[gk], geom.distance_cm, only=only, score=still[gk])
     t2 = time.perf_counter()
     report = {
         "frames_total": len(run.frames),
         "frames_in_windows": int((lab >= 0).sum()),
         "frames_with_face": int(use.sum()),
         "frames_used": int(keep.sum()),
+        **({"frames_gliding": int((~still[gk]).sum())} if not still.all() else {}),
         "eye_width_px": _r(eye_width_px(run), 1),
         "model": model.candidate,
         "alpha": model.alpha,

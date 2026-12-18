@@ -18,9 +18,9 @@ from webcamgaze.evaluate import drift, evaluate_dual, evaluate_run, fit_dual, fi
 from webcamgaze.filters import OneEuroParams
 from webcamgaze.gazemodel import GazeModel
 from webcamgaze.paths import data_home
-from webcamgaze.run import DualEstimator, GazeEstimator, LiveSession, RunData, Timing, flash_test, make_run, new_run_folder, show_targets, wait_for_start
+from webcamgaze.run import DualEstimator, GazeEstimator, LiveSession, RunData, Timing, flash_test, make_run, new_run_folder, show_glide, show_targets, wait_for_start
 from webcamgaze.screen import ScreenGeometry, windows_scale_percent
-from webcamgaze.targets import HEAD_MOVES, Aborted, Display, OpenCvDisplay, calibration_targets, head_move_targets, validation_targets
+from webcamgaze.targets import ESC, HEAD_MOVES, Aborted, Display, OpenCvDisplay, calibration_targets, glide_plan, head_move_targets, validation_targets
 
 CALIBRATION_FILE = "calibration.json"
 CLICK_OFFSET_FILE = "click-offset.json"  # click correction learned on top of calibration.json
@@ -184,6 +184,47 @@ def cal_text(head_moves: bool, click: bool) -> list[str]:
     return lines
 
 
+GLIDE_TEXT = [
+    "Calibration: follow the red dot with your eyes. It glides from place to place and rests at each.",
+    "Sit as you normally do, about 60 cm from the screen. Turn your head naturally for the edges.",
+    "The screen changes brightness between rounds, so the tracker learns your eyes in each light.",
+    "No clicking: the dot moves on by itself. Blink normally.",
+]
+
+
+def glide_text(head_moves: bool) -> list[str]:
+    first = ("About 2 minutes: one round with your head free, then 4 short rounds with it held turned."
+             if head_moves else "About 1 and a half minutes, in 3 rounds.")  # fmt: skip
+    return [GLIDE_TEXT[0], first, *GLIDE_TEXT[1:]]
+
+
+def glide_calibration(session: LiveSession, geom: ScreenGeometry, timing: Timing, head_moves: bool,
+                      start_timeout_s: float | None = None) -> list[dict]:  # fmt: skip
+    """Show the gliding calibration (targets.glide_plan) and return its target records."""
+    display, loop = session.display, session.loop
+    assert loop is not None
+    shown: list[dict] = []
+    try:
+        for n, ph in enumerate(glide_plan(geom, head_moves)):
+            display.background = ph.background
+            if n == 0:
+                wait_for_start(display, loop, glide_text(head_moves), start_timeout_s)
+            elif ph.prompt:
+                wait_for_start(display, loop, list(ph.prompt), start_timeout_s)
+            else:
+                display.message([f"Round {n + 1} of 3: keep following the dot."])
+                end = time.monotonic() + timing.glide_intro_s
+                while time.monotonic() < end:
+                    if display.poll(30) == ESC:
+                        raise Aborted()
+            centre = (geom.width_px / 2.0, geom.height_px / 2.0) if n == 0 else None
+            tag = {"head": ph.head, "phase": ph.name, "background": ph.background}
+            shown += show_glide(display, loop, list(ph.targets), geom, timing, session.t0_ns, tag, start=centre)
+    finally:
+        display.background = 40
+    return shown
+
+
 def head_move_text(round_no: int, what: str, click: bool = False) -> list[str]:
     lines = [
         f"Head round {round_no} of {len(HEAD_MOVES)}: 9 dots, about 20 seconds.",
@@ -213,22 +254,30 @@ def calibrate_and_validate(
     start_timeout_s: float | None = None,
     head_moves: bool = True,
     click: bool = True,
+    glide: bool = False,
 ) -> dict:
     """One calibration pass, a fit, then a scored validation pass with the fit live.
 
-    With ``head_moves`` the natural 28-dot pass is followed by 4 rounds of 9 dots
-    with the head held turned left, right, up and down. With ``click`` each
-    calibration dot waits for a click or Space; the validation dots stay timed.
+    With ``glide`` the calibration is the gliding dot on changing brightness
+    (glide_calibration); ``click`` is then ignored. Otherwise, with ``head_moves``
+    the natural 28-dot pass is followed by 4 rounds of 9 dots with the head held
+    turned left, right, up and down, and with ``click`` each calibration dot waits
+    for a click or Space. The validation dots stay timed either way.
     """
     loop = session.loop
     assert loop is not None
-    wait_for_start(session.display, loop, cal_text(head_moves, click), start_timeout_s)
-    shown = show_targets(session.display, loop, calibration_targets(geom), timing, session.t0_ns, {"head": "natural"}, click=click)
-    if head_moves:
-        for n, (name, what) in enumerate(HEAD_MOVES, start=1):
-            wait_for_start(session.display, loop, head_move_text(n, what, click), start_timeout_s)
-            shown += show_targets(session.display, loop, head_move_targets(geom, n, first=len(shown)), timing, session.t0_ns, {"head": name}, click=click)
-    meta = _meta(geom, timing, session.camera_info, {"head_moves": head_moves, "click_confirm": click}, display=session.display)
+    if glide:
+        click = False
+        shown = glide_calibration(session, geom, timing, head_moves, start_timeout_s)
+    else:
+        wait_for_start(session.display, loop, cal_text(head_moves, click), start_timeout_s)
+        shown = show_targets(session.display, loop, calibration_targets(geom), timing, session.t0_ns, {"head": "natural"}, click=click)
+        if head_moves:
+            for n, (name, what) in enumerate(HEAD_MOVES, start=1):
+                wait_for_start(session.display, loop, head_move_text(n, what, click), start_timeout_s)
+                shown += show_targets(session.display, loop, head_move_targets(geom, n, first=len(shown)), timing, session.t0_ns, {"head": name}, click=click)
+    extra = {"head_moves": head_moves, "click_confirm": click, "calibration_style": "glide" if glide else ("click" if click else "timed")}
+    meta = _meta(geom, timing, session.camera_info, extra, display=session.display)
     cal = make_run("calibration", loop, shown, meta, second_camera_info=session.camera2_info)
     cal.save(new_run_folder(runs_dir(), "calibration"))
     loop.stop()  # free the processor for fitting; new_loop() starts tracking again for the check

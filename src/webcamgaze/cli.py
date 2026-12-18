@@ -412,7 +412,7 @@ def _geom(a):
 def _timing(a):
     from webcamgaze.run import Timing
 
-    return Timing(settle_s=a.settle, sample_s=a.sample)
+    return Timing(settle_s=a.settle, sample_s=a.sample, glide_hz=getattr(a, "glide_hz", 30.0))
 
 
 def _describe_setup(geom, cam: dict | None = None, cam2: dict | None = None) -> str:
@@ -474,7 +474,9 @@ def compact_phase1(s: dict) -> str:
     lines = [
         f"webcamgaze {sy['webcamgaze']} | {sy['os']} | Python {sy['python']} | mediapipe {sy['mediapipe']} | opencv {sy['opencv']}",
         s["setup"],
-        f"Calibration: frames used {cal['frames_used']}/{cal['frames_in_windows']} | model {cal['model']} alpha {cal['alpha']:g} | "
+        f"Calibration: frames used {cal['frames_used']}/{cal['frames_in_windows']}"
+        + (f" ({cal['frames_gliding']} gliding)" if "frames_gliding" in cal else "")
+        + f" | model {cal['model']} alpha {cal['alpha']:g} | "
         f"cross-validated median {cal['cv_median_deg']} deg, fit {cal['fit_median_deg']} deg | eye width {cal.get('eye_width_px')} px",
         f"W3 {_verdict(w3['pass'])}: centre {w3['centre']['median_deg']} deg (raw {w3['centre']['raw_median_deg']}, p80 {w3['centre']['p80_deg']}, "
         f"bias h/v {w3['centre']['bias_h_deg']}/{w3['centre']['bias_v_deg']}) | outer {w3['outer']['median_deg']} deg "
@@ -542,9 +544,16 @@ def _calibrate(a, geom, params):
 
     with open_session(_cfg(a), geom, None, None, cfg2=_cfg2(a)) as s:
         print(_describe_setup(geom, s.camera_info, s.camera2_info))
-        res = calibrate_and_validate(s, geom, _timing(a), params, flash=not a.no_flash, head_moves=not a.no_head_moves, click=not a.timed_dots)
+        style = _dots(a)
+        res = calibrate_and_validate(s, geom, _timing(a), params, flash=not a.no_flash, head_moves=not a.no_head_moves,
+                                     click=style == "click", glide=style == "glide")  # fmt: skip
         res["setup"] = _describe_setup(geom, s.camera_info, s.camera2_info)
     return res
+
+
+def _dots(a) -> str:
+    """Calibration style: glide (default), click, or timed (--timed-dots, kept from 0.2.x)."""
+    return "timed" if getattr(a, "timed_dots", False) else getattr(a, "dots", "glide")
 
 
 def _active_estimator(a):
@@ -553,6 +562,10 @@ def _active_estimator(a):
     from webcamgaze.run import DualEstimator, GazeEstimator
 
     model, geom, cam_saved, params = load_active()
+    if getattr(a, "fixation", None) is not None:
+        from dataclasses import replace
+
+        params = replace(params, fixation_deg=a.fixation)
     _use_saved_camera(a, cam_saved)
     second = load_second()
     if second is None:
@@ -1058,8 +1071,12 @@ def build_parser() -> argparse.ArgumentParser:
     _camera_args(c1)
     _second_camera_args(c1)
     _screen_args(c1)
-    c1.add_argument("--no-head-moves", action="store_true", help="skip the 4 head-move rounds after the 28 calibration dots")
-    c1.add_argument("--timed-dots", action="store_true", help="calibration dots move on by themselves instead of waiting for a click or Space")
+    c1.add_argument("--dots", choices=("glide", "click", "timed"), default="glide",
+                    help="calibration style: glide (default; a gliding dot on changing screen brightness), click (28 dots, "
+                         "each waits for a click or Space, as in 0.2.16), timed (28 dots that move on by themselves)")
+    c1.add_argument("--no-head-moves", action="store_true", help="skip the 4 head-move rounds")
+    c1.add_argument("--glide-hz", type=float, default=30.0, help="redraws a second of the gliding dot (lower if the camera loses frames)")
+    c1.add_argument("--timed-dots", action="store_true", help=argparse.SUPPRESS)
     c1.add_argument("--no-flash", action="store_true", help="skip the 6-second screen-flash delay check")
     c1.add_argument("--out")
     c1.set_defaults(func=cmd_calibrate)
@@ -1076,8 +1093,12 @@ def build_parser() -> argparse.ArgumentParser:
     _camera_args(p1)
     _second_camera_args(p1)
     _screen_args(p1)
-    p1.add_argument("--no-head-moves", action="store_true", help="skip the 4 head-move rounds after the 28 calibration dots")
-    p1.add_argument("--timed-dots", action="store_true", help="calibration dots move on by themselves instead of waiting for a click or Space")
+    p1.add_argument("--dots", choices=("glide", "click", "timed"), default="glide",
+                    help="calibration style: glide (default; a gliding dot on changing screen brightness), click (28 dots, "
+                         "each waits for a click or Space, as in 0.2.16), timed (28 dots that move on by themselves)")
+    p1.add_argument("--no-head-moves", action="store_true", help="skip the 4 head-move rounds")
+    p1.add_argument("--glide-hz", type=float, default=30.0, help="redraws a second of the gliding dot (lower if the camera loses frames)")
+    p1.add_argument("--timed-dots", action="store_true", help=argparse.SUPPRESS)
     p1.add_argument("--no-flash", action="store_true")
     p1.add_argument("--drift-minutes", type=float, default=15.0, help="wait before the second check (default 15, 0 skips W6)")
     p1.add_argument("--summary", help="where to write the summary JSON")
@@ -1087,6 +1108,8 @@ def build_parser() -> argparse.ArgumentParser:
     _camera_args(t1)
     _second_camera_args(t1)
     t1.add_argument("--seconds", type=float, default=None, help="stop after this long (default: Esc)")
+    t1.add_argument("--fixation", type=float, default=None,
+                    help="hold the point still while your eyes stay within this many degrees (default 2; 0 turns it off)")
     t1.add_argument("--no-adapt", action="store_true", help="turn off click correction (on by default: each click where you look corrects the gaze)")
     t1.set_defaults(func=cmd_try)
 

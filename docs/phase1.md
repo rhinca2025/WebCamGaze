@@ -11,13 +11,17 @@ Phase 1 decides whether a calibrated webcam is good enough to drive the PC. If W
 
 ## How it works
 
-1. **Calibration (about 3 to 4 minutes).** 28 dots on a 7 by 4 grid: columns at 3, 19, 35, 50, 65, 81 and 97 % of the width, rows at 5, 35, 65 and 95 % of the height. Each dot shows a shrinking ring for 1 s while your eyes get there, then waits until you click the left mouse button (anywhere) or press Space while looking at it. The frames from 0.8 s before the click to 0.1 s before it are used, never earlier than 0.6 s after the dot appeared, so the eyes have arrived and the click's own small movement is left out. `--timed-dots` brings back fixed timing (1 s settle, then 1 s of sampling). Then four head-move rounds of 9 dots (columns 19, 50 and 81 %, rows 20, 50 and 80 %) with the head held turned left, turned right, tilted up and tilted down, eyes following the dots. `--no-head-moves` skips them.
+1. **Calibration (about 2 minutes, since 0.2.17).** A red dot glides from place to place and rests at each stop for about 1 s; you follow it with your eyes. The first round has 16 stops on a 4 by 4 grid (columns at 3, 35, 65 and 97 % of the width, rows at 5, 35, 65 and 95 % of the height) on a mid-grey screen, with your head free. Then four head-move rounds of 9 stops (columns 19, 50 and 81 %, rows 20, 50 and 80 %) with the head held turned left, turned right, tilted up and tilted down, each on its own screen brightness: light, dark, near black, grey. With `--no-head-moves` the head-move rounds are replaced by two 9-stop rounds on light and dark. No clicking: the dot moves on by itself.
+
+   Why the glide: the fit learns from your eyes both resting on a stop and following the dot between stops, so it sees many more gaze positions than 28 still dots give. Each frame of a glide is labelled with where the dot was 0.12 s earlier, the eyes' delay in following it, and the first 0.25 s of each glide, before the eyes start moving, is not used. The cross-validated error that picks the model is still measured on the resting frames only.
+
+   Why the brightness changes: the pupils and the light on your face change with what the screen shows. A calibration made only on one grey sees one pupil size and one face lighting, and drifts when you open a white web page or a dark editor. Calibrating in each light teaches the fit what changes and what does not. Both ideas come from watching GazePointer calibrate; none of its code is used.
+
+   `--dots click` brings back the 0.2.16 calibration: 28 dots on a 7 by 4 grid (columns at 3, 19, 35, 50, 65, 81 and 97 %, rows at 5, 35, 65 and 95 %), each waiting until you click or press Space while looking at it (frames from 0.8 s to 0.1 s before the click are used), then the head-move rounds as still dots. `--dots timed` is the same 28 dots on fixed timing (1 s settle, then 1 s of sampling).
 2. **Fit.** Every tracked frame is turned into 14 hand-made features (iris position in each eye, iris height between the eyelids, eye openness, head yaw, pitch and roll, and head position) plus an eye-mesh block in the style of EyeTrax (MIT): 161 landmarks around the eyes, brows and face, placed in a head frame anchored on the outer eye corners and scaled by their distance, plus that frame's three angles. Five ridge-regression models map them to gaze angles (four on the hand-made features, one on the eye mesh), and the one with the lowest leave-one-dot-out error is kept. Blinks and glances away are dropped first. Head position is not used: it never repeats between sessions. Calibrations made before 0.2.1 have to be redone, because the features changed.
 
-   Why the click: with fixed timing a dot is sampled whether or not the eyes are on it yet, and a late or wandering look becomes a wrong calibration point. Confirming each dot, as commercial trackers such as Beam do in their own calibration, samples only when you say you are looking, and lets you set the pace.
-
-   Why the head-move rounds: during the 28 dots the head turns a little toward each dot, so head pose moves together with gaze and the fit can use it as a stand-in for where you look. In the Dec 15 lit runs, a 1° change in head pitch between calibration and the check then moved every estimate about 5° down. Holding the head turned while the eyes do the work separates the two.
-3. **Accuracy check (about 1 minute).** 21 different dots on a 7 by 3 grid, with the calibration running live and smoothed by a One Euro filter (min cutoff 0.3 Hz, beta 0.01 since 0.2.4). The point is held through each blink and for 0.15 s after it, because the frames with the lids still opening read as looking well off the dot. This gives W3, W4 and W5. A 6-second screen switch between dark and light grey (under once a second) then times how long the camera takes to see a change, which W5's timing cannot include.
+   Why the head-move rounds: during the first round the head turns a little toward each dot, so head pose moves together with gaze and the fit can use it as a stand-in for where you look. In the Dec 15 lit runs, a 1° change in head pitch between calibration and the check then moved every estimate about 5° down. Holding the head turned while the eyes do the work separates the two.
+3. **Accuracy check (about 1 minute).** 21 different dots on a 7 by 3 grid, with the calibration running live and smoothed by a One Euro filter (min cutoff 0.3 Hz, beta 0.01 since 0.2.4) and, since 0.2.17, a fixation hold: while your gaze stays within 2° of where it rests, the point moves only 5 % of the way toward each new frame (faster for the first 8 frames after a jump, while it lands), so it stays still; two frames in a row further out move it at once. On the saved Dec 17 checks this cut the jitter by 25 to 40 % with accuracy within 0.1°, at up to 0.07 s more delay reaching a new dot. `try --fixation 0` turns it off to compare, and `--fixation 3` holds harder. The point is held through each blink and for 0.15 s after it, because the frames with the lids still opening read as looking well off the dot. This gives W3, W4 and W5. A 6-second screen switch between dark and light grey (under once a second) then times how long the camera takes to see a change, which W5's timing cannot include.
 4. **Drift (`phase1` only).** You use the PC normally for 15 minutes, then a second check on the same 21 dots gives W6.
 
 Errors are measured in degrees of visual angle, from your eyes at 60 cm in front of the screen centre. The screen size defaults to the MAG401QR (3440x1440, 93.7 x 39.2 cm).
@@ -29,7 +33,7 @@ Errors are measured in degrees of visual angle, from your eyes at 60 cm in front
 * **Sit as you will use it**, about 60 cm (23 to 24 inches) from the screen, and keep that seat through the drift wait.
 * **Webcam centred on the top bezel**, as in Phase 0.
 * Glasses: wear them or not as you normally would, and keep the same for both checks.
-* **Time:** about 20 minutes, of which 3 need you looking at dots.
+* **Time:** about 20 minutes, of which 3 need you looking at dots (2 of calibration, 1 of checking).
 
 ## Steps
 
@@ -45,7 +49,7 @@ git checkout phase-1
 (`git checkout phase-1` is only needed until the pull request is merged.)
 
 * Press **Space** when the window says "Face found". **Esc** stops at any time.
-* **Calibration:** look at the **centre** of each dot. When its ring has closed and you are looking at it, **click** the left mouse button (anywhere on the screen) or press **Space**. There is no hurry. For dots near the edges, turn your head the way you naturally would.
+* **Calibration:** follow the red dot with your eyes as it glides, and keep looking at its centre while it rests. Between rounds the screen changes brightness, and the head-move rounds ask you to hold your head turned (press Space to start each one). For stops near the edges in the first round, turn your head the way you naturally would.
 * **Accuracy checks:** the dots move on by themselves. Just look at the centre of each one.
 * After the first check, the console counts down 15 minutes. Use the PC normally from your usual seat. Then a beep, the window opens again, and you press Space for the second check.
 

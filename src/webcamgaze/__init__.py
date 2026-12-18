@@ -8,7 +8,7 @@ latency and drift checks (gates W3 to W6).
 
 import os as _os
 
-__version__ = "0.2.16"
+__version__ = "0.2.17"
 
 # Fitting does hundreds of small matrix solves. On a many-core PC, OpenBLAS's
 # default of one thread per core made a 2-second fit take 30 seconds on Ron's

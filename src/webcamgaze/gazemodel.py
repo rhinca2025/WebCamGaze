@@ -235,8 +235,13 @@ def _predict(b, mean, std, cand, am, coef, ym) -> np.ndarray:
     return (a - am) @ coef + ym
 
 
-def cross_validate_alphas(b: np.ndarray, y: np.ndarray, groups: np.ndarray, cand: Candidate, alphas, distance_cm: float) -> list[float]:
+def cross_validate_alphas(b: np.ndarray, y: np.ndarray, groups: np.ndarray, cand: Candidate, alphas, distance_cm: float,
+                          score: np.ndarray | None = None) -> list[float]:  # fmt: skip
     """Median leave-one-target-out angular error in degrees, for each ridge strength in ``alphas``.
+
+    ``score`` (bool per frame) limits the median to those held-out frames, so
+    frames of a gliding dot help the fit without their looser labels counting
+    in the error; every frame is scored when it is None.
 
     The design matrix is built once, standardized over all frames, and each fold's
     ridge system comes from the full sums minus the held-out target's, so a fold
@@ -264,6 +269,10 @@ def cross_validate_alphas(b: np.ndarray, y: np.ndarray, groups: np.ndarray, cand
         ym = (y_sum - g_ysum) / n_t
         centred = (gram - g_gram) - n_t * np.outer(am, am)
         rhs = (cross - g_cross) - n_t * np.outer(am, ym)
+        if score is not None:
+            m = m & score
+            if not m.any():
+                continue
         test = a[m] - am
         for j, alpha in enumerate(alphas):
             coef = np.linalg.solve(centred + alpha * n_t * eye, rhs)
@@ -276,11 +285,13 @@ def cross_validate(b: np.ndarray, y: np.ndarray, groups: np.ndarray, cand: Candi
     return cross_validate_alphas(b, y, groups, cand, (alpha,), distance_cm)[0]
 
 
-def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: float = 60.0, only: tuple[str, ...] | None = None) -> GazeModel:
+def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: float = 60.0, only: tuple[str, ...] | None = None,
+              score: np.ndarray | None = None) -> GazeModel:  # fmt: skip
     """Fit every candidate, keep the one with the lowest cross-validated error.
 
     x: (n, FEATURE_DIM) features of clean frames; y: (n, 2) target angles in
-    degrees; groups: (n,) target index of each frame. Rows of only
+    degrees; groups: (n,) target index of each frame (frames of one group are held
+    out together); score: which frames the cross-validated error is measured on. Rows of only
     len(GAZE_FEATURES) columns are accepted too; then the eye-mesh model is skipped.
     """
     if len(np.unique(groups)) < 6:
@@ -292,7 +303,7 @@ def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: flo
     for cand in CANDIDATES:
         if (cand.mesh and not has_mesh) or (only is not None and cand.name not in only):
             continue
-        for alpha, e in zip(ALPHAS, cross_validate_alphas(b, y, groups, cand, ALPHAS, distance_cm)):
+        for alpha, e in zip(ALPHAS, cross_validate_alphas(b, y, groups, cand, ALPHAS, distance_cm, score)):
             scores[f"{cand.name}@{alpha:g}"] = round(e, 3)
             if best is None or e < best[0]:
                 best = (e, cand, alpha)
@@ -301,6 +312,8 @@ def fit_model(x: np.ndarray, y: np.ndarray, groups: np.ndarray, distance_cm: flo
     mean, std, am, coef, ym = _fit(b, y, cand, alpha)
     ear = b[:, _BI["ear"]]
     fit_err = angular_errors(_predict(b, mean, std, cand, am, coef, ym), y, distance_cm)
+    if score is not None and score.any():
+        fit_err = fit_err[score]
     return GazeModel(
         candidate=cand.name,
         alpha=alpha,

@@ -49,9 +49,10 @@ def test_averaging_two_views_steadies_the_gaze(dual_runs):
     cal, val = dual_runs
     models, weights, rep = fit_dual(cal, GEOM)
     assert set(rep) == {"camera1", "camera2", "weights"} and abs(sum(weights) - 1) < 1e-3
-    r = evaluate_dual(val, models, weights, GEOM)
-    alone1 = evaluate_run(val, models[0], GEOM)
-    alone2 = evaluate_run(val.second, models[1], GEOM)
+    still = OneEuroParams(fixation_deg=0)  # the fixation hold would flatten both to the same tiny jitter
+    r = evaluate_dual(val, models, weights, GEOM, still)
+    alone1 = evaluate_run(val, models[0], GEOM, still)
+    alone2 = evaluate_run(val.second, models[1], GEOM, still)
     j = r["w4"]["median_rms_deg"]
     assert j < alone1["w4"]["median_rms_deg"] and j < alone2["w4"]["median_rms_deg"]
     assert r["w3"]["all_median_deg"] <= max(alone1["w3"]["all_median_deg"], alone2["w3"]["all_median_deg"])

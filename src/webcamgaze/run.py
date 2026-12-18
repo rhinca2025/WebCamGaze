@@ -20,6 +20,7 @@ camera thread stamps frames on the same clock.
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -54,12 +55,27 @@ class Timing:
     click_floor_s: float = 0.6
     click_window_s: float = 0.8
     click_gap_s: float = 0.1
+    # Gliding calibration: the dot glides between stops at about glide_deg_s
+    # (easing in and out), redrawn glide_hz times a second, and rests at each stop
+    # for stop_settle_s (not used) then stop_sample_s (used). A glide frame is
+    # labelled with where the dot was glide_lag_s before the frame, the eyes'
+    # delay in following a moving dot; the first glide_skip_s of each glide,
+    # before the eyes start moving, is not used.
+    glide_deg_s: float = 20.0
+    glide_hz: float = 30.0
+    glide_lag_s: float = 0.12
+    glide_skip_s: float = 0.25
+    stop_settle_s: float = 0.4
+    stop_sample_s: float = 0.7
+    glide_intro_s: float = 1.5  # a phase that starts by itself shows its new brightness this long first
 
     def to_dict(self) -> dict:
         return {
             "settle_s": self.settle_s, "sample_s": self.sample_s, "start_delay_s": self.start_delay_s,
             "click_min_s": self.click_min_s, "click_floor_s": self.click_floor_s,
             "click_window_s": self.click_window_s, "click_gap_s": self.click_gap_s,
+            "glide_deg_s": self.glide_deg_s, "glide_hz": self.glide_hz, "glide_lag_s": self.glide_lag_s,
+            "glide_skip_s": self.glide_skip_s, "stop_settle_s": self.stop_settle_s, "stop_sample_s": self.stop_sample_s,
         }  # fmt: skip
 
     def click_window_ms(self, t_on_ms: float, t_click_ms: float) -> tuple[float, float]:
@@ -454,6 +470,84 @@ def show_targets(
             rec["t_sample_ms"] = round(t_sample if t_sample is not None else t_on + timing.settle_s * 1000, 3)
         rec["t_off_ms"] = round(_now_ms(t0_ns), 3)
         out.append({**rec, **(tag or {})})
+    return out
+
+
+def _ease(u: float) -> float:
+    """Smoothstep: starts and ends at rest, so the eyes can follow the dot away and onto the stop."""
+    u = min(1.0, max(0.0, u))
+    return u * u * (3.0 - 2.0 * u)
+
+
+def show_glide(
+    display: Display,
+    loop: TrackerLoop,
+    stops: list[Target],
+    geom: ScreenGeometry,
+    timing: Timing,
+    t0_ns: int,
+    tag: dict | None = None,
+    start: tuple[float, float] | None = None,
+) -> list[dict]:
+    """Glide a dot through ``stops``, resting at each; return the target records.
+
+    Each stop gives one record like a timed dot (``kind`` "stop"). Each redraw of a
+    glide gives a short record (``kind`` "glide") whose sampling window is the time
+    that drawing was on screen, moved later by ``timing.glide_lag_s``, so frames are
+    labelled with where the dot was when the eyes saw it. Every record carries
+    ``group``, the index of the stop it belongs to (the stop, and the glide that
+    arrives at it), which the fit holds out together when it cross-validates.
+    ``start`` is where the dot first rests before gliding (default: the first stop).
+    """
+    out: list[dict] = []
+    extra = tag or {}
+    loop.recording.set()
+    lag_ms = timing.glide_lag_s * 1000.0
+    step_ms = 1000.0 / timing.glide_hz
+    here = start if start is not None else (stops[0].x, stops[0].y)
+    # A first rest with a closing ring, so the eyes find the dot before it moves.
+    t_on = _now_ms(t0_ns)
+    while (el := (_now_ms(t0_ns) - t_on) / 1000.0) < timing.settle_s:
+        display.target(here[0], here[1], el / timing.settle_s, False)
+        if display.poll(10) == ESC:
+            raise Aborted()
+    for t in stops:
+        _check(loop)
+        h0, v0 = geom.to_deg(*here)
+        h1, v1 = geom.to_deg(t.x, t.y)
+        dist = math.hypot(h1 - h0, v1 - v0)
+        dur_ms = 1000.0 * dist / timing.glide_deg_s if dist > 0.5 else 0.0
+        g_on = _now_ms(t0_ns)
+        drawn: tuple[float, float, float] | None = None  # (x, y, time) of the dot now on screen
+        while True:
+            now = _now_ms(t0_ns)
+            el = now - g_on
+            if drawn is not None and drawn[2] - g_on >= timing.glide_skip_s * 1000.0:
+                out.append({"i": t.i, "x": round(drawn[0], 1), "y": round(drawn[1], 1), "t_on_ms": round(drawn[2], 3),
+                            "t_sample_ms": round(drawn[2] + lag_ms, 3), "t_sample_end_ms": round(now + lag_ms, 3),
+                            "t_off_ms": round(now, 3), "kind": "glide", "group": t.i, **extra})  # fmt: skip
+            if el >= dur_ms:
+                break
+            s = _ease(el / dur_ms)
+            x, y = here[0] + s * (t.x - here[0]), here[1] + s * (t.y - here[1])
+            display.target(x, y, 1.0, True)
+            drawn = (x, y, now)
+            key = display.poll(max(1, int(step_ms - (_now_ms(t0_ns) - now))))
+            if key == ESC:
+                raise Aborted()
+        t_on = _now_ms(t0_ns)
+        rec = {"i": t.i, "x": t.x, "y": t.y, "t_on_ms": round(t_on, 3)}
+        t_sample = None
+        while (el := (_now_ms(t0_ns) - t_on) / 1000.0) < timing.stop_settle_s + timing.stop_sample_s:
+            if t_sample is None and el >= timing.stop_settle_s:
+                t_sample = _now_ms(t0_ns)
+            display.target(t.x, t.y, 1.0, True)
+            if display.poll(10) == ESC:
+                raise Aborted()
+        rec["t_sample_ms"] = round(t_sample if t_sample is not None else t_on + timing.stop_settle_s * 1000, 3)
+        rec["t_off_ms"] = round(_now_ms(t0_ns), 3)
+        out.append({**rec, "kind": "stop", "group": t.i, **extra})
+        here = (t.x, t.y)
     return out
 
 

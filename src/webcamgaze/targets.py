@@ -70,11 +70,65 @@ def validation_targets(geom: ScreenGeometry) -> list[Target]:
     return grid(geom, VALID_COLS, VALID_ROWS, seed=11)
 
 
+# Gliding calibration. The dot glides from stop to stop and rests at each one,
+# so the fit sees the eyes in motion as well as at rest, and each phase sits on
+# its own screen brightness, so it sees the pupils and the face lit as they will
+# be when the screen shows a dark or a light window. The idea comes from watching
+# GazePointer calibrate (a video Ron recorded, 2026-12-17); no code of it is used.
+GLIDE_COLS = (0.03, 0.35, 0.65, 0.97)
+GLIDE_ROWS = (0.05, 0.35, 0.65, 0.95)
+GREY, LIGHT, DARK, BLACK = 110, 235, 45, 12
+
+
+@dataclass(frozen=True)
+class GlidePhase:
+    name: str  # what the run records under "phase"
+    background: int  # screen grey level, 0-255
+    targets: tuple[Target, ...]  # the stops, in the order the dot visits them
+    head: str = "natural"  # head-move round, or "natural"
+    prompt: tuple[str, ...] = ()  # instructions shown first; empty means the phase starts by itself
+
+
+def serpentine(geom: ScreenGeometry, cols, rows, first: int = 0) -> list[Target]:
+    """Row by row, left to right then right to left, so each glide is to a neighbour."""
+    out = []
+    for r_no, r in enumerate(rows):
+        row = cols if r_no % 2 == 0 else tuple(reversed(cols))
+        out += [Target(first + len(out) + k, c * geom.width_px, r * geom.height_px) for k, c in enumerate(row)]
+    return out
+
+
+def glide_plan(geom: ScreenGeometry, head_moves: bool = True) -> list[GlidePhase]:
+    """The phases of a gliding calibration.
+
+    First a 4 by 4 grid on mid grey with the head free. With ``head_moves`` the
+    four head-move rounds follow, 9 stops each, each on another brightness (light,
+    dark, near black, grey). Without them, two 3 by 3 rounds on light and dark.
+    """
+    phases = [GlidePhase("grey", GREY, tuple(serpentine(geom, GLIDE_COLS, GLIDE_ROWS)))]
+    n = len(phases[0].targets)
+    if head_moves:
+        for k, ((name, what), level) in enumerate(zip(HEAD_MOVES, (LIGHT, DARK, BLACK, GREY)), start=1):
+            stops = tuple(serpentine(geom, HEAD_MOVE_COLS, HEAD_MOVE_ROWS, first=n))
+            prompt = (f"Head round {k} of {len(HEAD_MOVES)}: about 20 seconds.", what,
+                      "Hold your head there for the whole round. Follow the dot with your EYES only.")  # fmt: skip
+            phases.append(GlidePhase(f"head-{name}", level, stops, name, prompt))
+            n += len(stops)
+    else:
+        for name, level in (("light", LIGHT), ("dark", DARK)):
+            stops = tuple(serpentine(geom, HEAD_MOVE_COLS, HEAD_MOVE_ROWS, first=n))
+            phases.append(GlidePhase(name, level, stops))
+            n += len(stops)
+    return phases
+
+
 class Aborted(Exception):
     """The user pressed Esc."""
 
 
 class Display(Protocol):
+    background: int  # grey level behind the dots; target() draws on it
+
     def open(self) -> None: ...
     def message(self, lines: list[str], level: int = 40) -> None: ...
     def target(self, x: float, y: float, progress: float, sampling: bool) -> None: ...
@@ -105,6 +159,8 @@ class OpenCvDisplay:
         self.ring_hz = 15.0  # most redraws per second while a dot's ring shrinks
         self._last_target: tuple | None = None
         self._t_drawn = 0.0
+        self.background = 40  # grey level behind the dots
+        self._drawn: tuple[int, int, int, int] | None = None  # box of the last dot drawn on the current background
 
     def open(self) -> None:
         import cv2
@@ -143,14 +199,17 @@ class OpenCvDisplay:
             cv2.putText(self.canvas, line, ((self.w - tw) // 2, y), cv2.FONT_HERSHEY_SIMPLEX, scale, colour, thick, cv2.LINE_AA)
             y += step
 
-    def message(self, lines: list[str], level: int = 40) -> None:
+    def message(self, lines: list[str], level: int | None = None) -> None:
+        level = self.background if level is None else level
         self._last_target = None
+        self._drawn = None
         self.canvas[:] = level
-        self._text(lines)
+        self._text(lines, colour=(25, 25, 25) if level > 128 else (230, 230, 230))
         self._show()
 
     def fill(self, level: int) -> None:
         self._last_target = None
+        self._drawn = None
         self.canvas[:] = level
         self._show()
 
@@ -167,9 +226,17 @@ class OpenCvDisplay:
                 return
         self._last_target = (c, r, sampling)
         self._t_drawn = now
-        self.canvas[:] = 40
+        bg = self.background
+        if self._drawn is not None and self._drawn[0] == bg:
+            # Same background: wipe only where the last dot was. A full wipe of a 3440x1440 picture on
+            # every step of a gliding dot is slow enough to cost camera frames.
+            _, x0, y0, half = self._drawn
+            self.canvas[max(0, y0 - half) : y0 + half + 1, max(0, x0 - half) : x0 + half + 1] = bg
+        else:
+            self.canvas[:] = bg
+        self._drawn = (bg, c[0], c[1], max(r, 14) + 6)
         if not sampling:
-            cv2.circle(self.canvas, c, r, (230, 230, 230), 4, cv2.LINE_AA)
+            cv2.circle(self.canvas, c, r, (30, 30, 30) if bg > 128 else (230, 230, 230), 4, cv2.LINE_AA)
         cv2.circle(self.canvas, c, 14, (60, 60, 235), -1, cv2.LINE_AA)
         cv2.circle(self.canvas, c, 3, (255, 255, 255), -1, cv2.LINE_AA)
         self._show()
@@ -177,6 +244,7 @@ class OpenCvDisplay:
     def dot(self, points, lines) -> None:
         cv2 = self._cv2
         self._last_target = None
+        self._drawn = None
         self.canvas[:] = 40
         for gx in range(1, 6):
             cv2.line(self.canvas, (gx * self.w // 6, 0), (gx * self.w // 6, self.h), (60, 60, 60), 1)
@@ -216,15 +284,17 @@ class NullDisplay:
         self.calls: list[str] = []
         self.rect: list[int] | None = None
         self.rec_mark: str | None = None
+        self.background = 40
+        self.drawn: list[tuple[float, float, int]] = []  # (x, y, background) of each target() call
 
     def open(self) -> None:
         self.calls.append("open")
 
-    def message(self, lines, level=40) -> None:
+    def message(self, lines, level=None) -> None:
         self.calls.append("message")
 
     def target(self, x, y, progress, sampling) -> None:
-        pass
+        self.drawn.append((x, y, self.background))
 
     def dot(self, points, lines) -> None:
         pass
