@@ -439,9 +439,9 @@ def adapted_w3(run: RunData, geom: ScreenGeometry, filt: np.ndarray, valid: np.n
         if not m.any():
             continue
         if k >= warm:
-            corr = filt[m] - off.offset
+            corr = filt[m] * off.gain + off.shift
             pooled[geom.region(tg["x"])].append(angular_errors(corr, np.repeat(angles[k][None, :], int(m.sum()), 0), geom.distance_cm))
-        off.update(np.mean(filt[m], axis=0) - angles[k])
+        off.update(np.mean(filt[m], axis=0), angles[k])
 
     def med(lst):
         return _r(float(np.median(np.concatenate(lst)))) if lst else None
@@ -455,6 +455,7 @@ def adapted_w3(run: RunData, geom: ScreenGeometry, filt: np.ndarray, valid: np.n
         "dots_scored": sum(len(x) for x in pooled.values()),
         "warm_dots": warm,
         "offset_deg": [_r(float(x)) for x in off.offset],
+        "gain": [_r(float(x), 3) for x in off.gain],
     }
 
 

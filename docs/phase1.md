@@ -91,11 +91,13 @@ Two trackers need roughly twice the CPU. Put the cameras on separate USB ports, 
 
 Your runs on 2026-12-17 showed that what changes over 15 minutes is mostly a fixed offset: with head and light unchanged, the eye-mesh model read 7.4 deg low on both cameras. You look where you click, so each left click is a free calibration point. `try` (and anything built on the live estimator) keeps a running offset from your clicks and takes it off every gaze point:
 
-* each click moves the correction part of the way toward what that click shows;
-* a click more than 5 deg from the current correction is taken as a click made without looking, and ignored;
-* three such clicks in a row that agree with each other mean the setup really changed (new seat, new light), and the correction jumps to them.
+* per axis the correction is a scale and a shift (corrected = scale x gaze + shift), fitted to your recent clicks, the newest counting most;
+* clicks in one area teach the shift; clicks spread across the screen also teach the scale. Your live test on 2026-12-17 needed +5 deg on the right of the screen and -7.6 on the left, which is the gaze reaching too far on both sides, as when you sit closer than at calibration. A shift alone cannot fix that (0.2.14 and earlier);
+* the scale is pulled toward 1 and kept between 0.6 and 1.6, so a few clicks cannot bend it far;
+* a click more than 8 deg from where the correction expects (plus a quarter of how far out it is, since a wrong scale errs most at the edges) is taken as a click made without looking, and ignored;
+* three such clicks in a row that agree with each other mean the setup really changed (new seat, new light), and the correction starts again from them.
 
-On Windows every click anywhere on the screen counts, read by polling the mouse button (no hooks, no extra packages). The correction is saved in `click-offset.json` beside `calibration.json`, so the next session starts from it; a new calibration clears it. `try --no-adapt` turns it off.
+On Windows every click anywhere on the screen counts, read by polling the mouse button (no hooks, no extra packages). The correction and the clicks behind it are saved in `click-offset.json` beside `calibration.json`, so the next session starts from it; a new calibration clears it. `try --no-adapt` turns it off.
 
 The summaries add "with click correction" lines: each check's dots are treated as clicks in the order shown, each dot scored with what the dots before it taught (the first 3 only teach). "W6 with click correction" is the growth of that corrected error between the two checks. Real clicks are noisier than dots, so treat it as the best case for now.
 

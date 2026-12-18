@@ -37,51 +37,90 @@ from webcamgaze.screen import ScreenGeometry
 
 
 class ClickOffset:
-    def __init__(self, keep: float = 0.7, gate_deg: float = 5.0, regime_clicks: int = 3, agree_deg: float = 3.0,
-                 max_deg: float = 15.0) -> None:  # fmt: skip
+    """Running correction from clicks: per axis, corrected = gain * gaze + shift (degrees).
+
+    With clicks in one area it acts as an offset. Clicks spread across the screen
+    also teach the gain, which an offset cannot fix: Ron's live test on
+    2026-12-17 read +5 deg on the right of the screen and -7.6 on the left, the
+    pattern of sitting closer than at calibration. The gain is pulled toward 1
+    (``gain_prior``, in deg^2, about one click 17 deg from centre) and kept within
+    ``gain_limits``. Recent clicks count most (``keep`` per click).
+    """
+
+    def __init__(self, keep: float = 0.85, gate_deg: float = 8.0, regime_clicks: int = 3, agree_deg: float = 3.0,
+                 max_deg: float = 20.0, history: int = 30, gate_per_deg: float = 0.25, gain_prior: float = 300.0,
+                 gain_limits: tuple[float, float] = (0.6, 1.6)) -> None:  # fmt: skip
         self.keep, self.gate_deg, self.regime_clicks, self.agree_deg, self.max_deg = keep, gate_deg, regime_clicks, agree_deg, max_deg
-        self.offset = np.zeros(2)
+        self.history, self.gain_prior, self.gain_limits, self.gate_per_deg = history, gain_prior, gain_limits, gate_per_deg
+        self.gain = np.ones(2)
+        self.shift = np.zeros(2)
+        self.points: list[tuple[np.ndarray, np.ndarray]] = []  # (gaze, target) of accepted clicks, oldest first
         self.accepted = 0
         self.ignored = 0
-        self._rejected: list[np.ndarray] = []
+        self._rejected: list[tuple[np.ndarray, np.ndarray]] = []
 
-    def update(self, residual) -> bool:
-        """Learn from one click: gaze minus click, in degrees. True when it was used."""
-        r = np.asarray(residual, dtype=np.float64)
-        if not np.all(np.isfinite(r)) or math.hypot(*r) > self.max_deg:
+    @property
+    def offset(self) -> np.ndarray:
+        """What is taken off a gaze point at the screen centre (gaze minus corrected), for display."""
+        return -self.shift
+
+    def _refit(self) -> None:
+        g = np.array([p[0] for p in self.points])
+        t = np.array([p[1] for p in self.points])
+        w = self.keep ** np.arange(len(g) - 1, -1, -1)
+        for ax in range(2):
+            x, y = g[:, ax], t[:, ax]
+            # Weighted least squares for (a, c) with a ridge pulling a toward 1.
+            A = np.array([[np.sum(w * x * x) + self.gain_prior, np.sum(w * x)], [np.sum(w * x), np.sum(w) + 1e-6]])
+            b = np.array([np.sum(w * x * y) + self.gain_prior, np.sum(w * y)])
+            a, c = np.linalg.solve(A, b)
+            a = float(np.clip(a, *self.gain_limits))
+            c = float(np.sum(w * (y - a * x)) / np.sum(w))  # best shift for the clipped gain
+            self.gain[ax], self.shift[ax] = a, c
+
+    def update(self, gaze, target) -> bool:
+        """Learn from one click: the gaze before it and where it landed, in degrees. True when used."""
+        g, t = np.asarray(gaze, dtype=np.float64), np.asarray(target, dtype=np.float64)
+        r = self.gain * g + self.shift - t
+        if not (np.all(np.isfinite(g)) and np.all(np.isfinite(t))) or math.hypot(*(g - t)) > self.max_deg + 10 * (self.accepted == 0):
             self.ignored += 1
             return False
-        if self.accepted == 0:
-            self.offset = r.copy()
-        elif math.hypot(*(r - self.offset)) > self.gate_deg:
-            self._rejected.append(r)
-            self._rejected = self._rejected[-self.regime_clicks :]
-            if len(self._rejected) == self.regime_clicks:
-                m = np.mean(self._rejected, axis=0)
-                if all(math.hypot(*(x - m)) <= self.agree_deg for x in self._rejected):
-                    self.offset = m
-                    self.accepted += 1
-                    self._rejected = []
-                    return True
+        # A wrong scale errs in proportion to how far out you look, so the gate widens there.
+        if self.accepted and math.hypot(*r) > self.gate_deg + self.gate_per_deg * math.hypot(*g):
+            self._rejected = (self._rejected + [(g, t)])[-self.regime_clicks :]
+            res = [self.gain * a + self.shift - b for a, b in self._rejected]
+            if len(res) == self.regime_clicks and all(math.hypot(*(x - np.mean(res, axis=0))) <= self.agree_deg for x in res):
+                self.points = list(self._rejected)  # the setup changed: start again from these
+                self._rejected = []
+                self.gain[:] = 1.0
+                self._refit()
+                self.accepted += 1
+                return True
             self.ignored += 1
             return False
-        else:
-            self.offset = self.keep * self.offset + (1 - self.keep) * r
         self._rejected = []
+        self.points = (self.points + [(g, t)])[-self.history :]
+        self._refit()
         self.accepted += 1
         return True
 
     def apply(self, h: float, v: float) -> tuple[float, float]:
-        return h - float(self.offset[0]), v - float(self.offset[1])
+        return float(self.gain[0] * h + self.shift[0]), float(self.gain[1] * v + self.shift[1])
 
     def to_dict(self) -> dict:
-        return {"offset_deg": [round(float(x), 3) for x in self.offset], "accepted": self.accepted, "ignored": self.ignored,
-                "keep": self.keep, "gate_deg": self.gate_deg}  # fmt: skip
+        return {"gain": [round(float(x), 4) for x in self.gain], "shift_deg": [round(float(x), 3) for x in self.shift],
+                "offset_deg": [round(float(x), 3) for x in self.offset], "accepted": self.accepted, "ignored": self.ignored,
+                "points": [[[round(float(v), 3) for v in a], [round(float(v), 3) for v in b]] for a, b in self.points]}  # fmt: skip
 
     @classmethod
     def from_dict(cls, d: dict) -> "ClickOffset":
-        c = cls(keep=d.get("keep", 0.7), gate_deg=d.get("gate_deg", 5.0))
-        c.offset = np.asarray(d.get("offset_deg", [0.0, 0.0]), dtype=np.float64)
+        c = cls()
+        if "gain" in d:
+            c.gain = np.asarray(d["gain"], dtype=np.float64)
+            c.shift = np.asarray(d.get("shift_deg", [0.0, 0.0]), dtype=np.float64)
+        else:  # 0.2.12 files hold an offset only
+            c.shift = -np.asarray(d.get("offset_deg", [0.0, 0.0]), dtype=np.float64)
+        c.points = [(np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)) for a, b in d.get("points", [])]
         c.accepted = int(d.get("accepted", 0))
         c.ignored = int(d.get("ignored", 0))
         return c
@@ -124,7 +163,7 @@ class ClickAdapter:
                 return False
             gaze = np.median(np.asarray(pts), axis=0)
             target = np.asarray(self.geom.to_deg(x, y))
-            used = self.offset.update(gaze - target)
+            used = self.offset.update(gaze, target)
             self.clicks.append({"t": round(t, 3), "x": round(x, 1), "y": round(y, 1), "residual_deg": [round(float(a), 2) for a in gaze - target],
                                 "used": used})  # fmt: skip
             return used

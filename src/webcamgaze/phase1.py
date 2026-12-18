@@ -336,7 +336,7 @@ def live_view(session: LiveSession, seconds: float | None = None, adapt: bool = 
             if adapter is not None:
                 o = adapter.offset
                 lines.append(f"Click where you look to correct it: {o.accepted} clicks used, {o.ignored} ignored, "
-                             f"correction {o.offset[0]:+.1f}/{o.offset[1]:+.1f} deg")  # fmt: skip
+                             f"shift {o.shift[0]:+.1f}/{o.shift[1]:+.1f} deg, scale {o.gain[0]:.2f}/{o.gain[1]:.2f}")  # fmt: skip
             session.display.dot(pts, lines)
             n += 1
             if session.display.poll(15) == 27:

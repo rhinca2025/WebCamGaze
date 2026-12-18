@@ -438,7 +438,7 @@ def print_validation(v: dict) -> None:
     ad = v.get("w3_adapted")
     if ad and ad.get("all_median_deg") is not None:
         print(f"  with click correction (each dot taught by the ones before, first {ad['warm_dots']} only teach): centre {ad['centre_median_deg']}, "
-              f"outer {ad['outer_median_deg']} deg; offset learned h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]} deg")  # fmt: skip
+              f"outer {ad['outer_median_deg']} deg; offset learned h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]} deg, scale {ad['gain'][0]}/{ad['gain'][1]}")  # fmt: skip
     print(f"W4 {_verdict(w4['pass'])}  jitter while fixating: median {w4['median_rms_deg']} deg RMS (limit 1.0), worst dot {w4['worst_rms_deg']}")
     if "capture_to_gaze_ms" in w5:
         g = w5["capture_to_gaze_ms"]
@@ -502,7 +502,7 @@ def compact_phase1(s: dict) -> str:
         lines.append(f"W6 not run: {w6.get('note')}")
     ad = val.get("w3_adapted")
     if ad and ad.get("all_median_deg") is not None:
-        lines.append(f"W3 with click correction: centre {ad['centre_median_deg']} outer {ad['outer_median_deg']} deg | offset h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]}")
+        lines.append(f"W3 with click correction: centre {ad['centre_median_deg']} outer {ad['outer_median_deg']} deg | offset h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]} scale {ad['gain'][0]}/{ad['gain'][1]}")
     lines.append(f"Worst dots: {_worst(val['points'])}")
     return "\n".join(lines)
 
@@ -642,7 +642,7 @@ def cmd_try(a) -> int:
         out = live_view(s, a.seconds, adapt=not a.no_adapt)
     corr = out.get("click_correction")
     if corr:
-        print(f"Click correction: {corr['accepted']} clicks used, {corr['ignored']} ignored; correction h/v {corr['offset_deg'][0]}/{corr['offset_deg'][1]} deg (kept for next time)")
+        print(f"Click correction: {corr['accepted']} clicks used, {corr['ignored']} ignored; shift h/v {corr['shift_deg'][0]}/{corr['shift_deg'][1]} deg, scale {corr['gain'][0]}/{corr['gain'][1]} (kept for next time)")
     return 0
 
 
@@ -742,7 +742,7 @@ def compact_beam(s: dict) -> str:
         lines.append(f"W6 not run: {w6.get('note')}")
     ad = val.get("w3_adapted")
     if ad and ad.get("all_median_deg") is not None:
-        lines.append(f"W3 with click correction: centre {ad['centre_median_deg']} outer {ad['outer_median_deg']} deg | offset h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]}")
+        lines.append(f"W3 with click correction: centre {ad['centre_median_deg']} outer {ad['outer_median_deg']} deg | offset h/v {ad['offset_deg'][0]}/{ad['offset_deg'][1]} scale {ad['gain'][0]}/{ad['gain'][1]}")
     lines.append(f"Worst dots: {_worst(val['points'])}")
     return "\n".join(lines)
 
